@@ -145,7 +145,9 @@ def load_dataset_bundle(
                             category=str(row.get("type") or subject),
                         )
                     )
-        if rows_by_split is None and (len(published_train), len(published_test)) != (7500, 5000):
+        published_train_count = len(published_train)
+        published_train, dropped_train_ids = _deduplicate_examples(published_train)
+        if rows_by_split is None and (published_train_count, len(published_test)) != (7500, 5000):
             raise ValueError("published MATH split counts changed; expected 7500 train / 5000 test")
         shuffled = _shuffle(published_train, seed)
         n_val = round(len(shuffled) * validation_fraction)
@@ -160,9 +162,11 @@ def load_dataset_bundle(
             seed=seed,
             metadata={
                 "source_repo": repo,
-                "published_train_count": len(published_train),
+                "published_train_count": published_train_count,
                 "published_test_count": len(published_test),
                 "validation_fraction_of_published_train": validation_fraction,
+                "deduplicated_train_count": len(dropped_train_ids),
+                "dropped_duplicate_train_ids": dropped_train_ids,
             },
         )
     elif dataset == "bigcodebench":

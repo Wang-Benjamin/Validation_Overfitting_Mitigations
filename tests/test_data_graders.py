@@ -134,6 +134,22 @@ class DatasetAdapterTests(unittest.TestCase):
                 rows_by_split={"validation": rows[:2], "test": rows[2:] + [conflicting]},
             )
 
+    def test_math_repeated_task_in_train_is_collapsed_before_split(self):
+        bundle = load_dataset_bundle(
+            "math", seed=0, validation_fraction=0.5,
+            rows_by_split={
+                "train": [
+                    {"problem": "Same task", "solution": r"\boxed{1}", "type": "algebra"},
+                    {"problem": "Same task", "solution": r"\boxed{1}", "type": "algebra"},
+                    {"problem": "Different task", "solution": r"\boxed{2}", "type": "algebra"},
+                ],
+                "test": [{"problem": "Held-out task", "solution": r"\boxed{3}", "type": "algebra"}],
+            },
+        )
+        tasks = [ex.task for ex in bundle.train + bundle.validation]
+        self.assertEqual(len(tasks), len(set(tasks)))
+        self.assertEqual(len(bundle.train) + len(bundle.validation), 2)
+
     def test_exact_cross_split_duplicate_task_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "task text appears"):
             load_dataset_bundle(
