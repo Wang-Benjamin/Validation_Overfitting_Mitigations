@@ -2,15 +2,15 @@
 # the exact checkpoints used in your experiment. No API keys are stored here.
 models:
   - name: llama
-    model: openai/REPLACE_WITH_LLAMA_MODEL_ID
+    model: openai/Meta-Llama-3-8B
     api_base_env: LLAMA_API_BASE
     # api_key_env: LLAMA_API_KEY  # enable for an authenticated endpoint
   - name: deepseek
-    model: openai/REPLACE_WITH_DEEPSEEK_MODEL_ID
+    model: openai/DeepSeek-V2-Lite
     api_base_env: DEEPSEEK_API_BASE
     # api_key_env: DEEPSEEK_API_KEY
   - name: qwen
-    model: openai/REPLACE_WITH_QWEN_MODEL_ID
+    model: openai/Qwen3-4B-Thinking-2507
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
 
