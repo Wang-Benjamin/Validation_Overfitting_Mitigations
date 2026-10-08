@@ -1,0 +1,131 @@
+"""Configuration parsing and validation for reproducible experiment runs."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import os
+from pathlib import Path
+from typing import Any
+
+
+DATASET_NAMES = ("math", "bigcodebench", "mmlu_pro")
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    name: str
+    model: str
+    api_base: str | None = None
+    api_base_env: str | None = None
+    api_key_env: str | None = None
+    solver_temperature: float = 0.0
+    proposer_temperature: float = 0.7
+    max_tokens: int = 4096
+    api_retries: int = 3
+
+    def __post_init__(self) -> None:
+        if not self.name or not self.model:
+            raise ValueError("Model name and ID cannot be empty")
+        if self.max_tokens < 1 or self.api_retries < 0:
+            raise ValueError("max_tokens must be positive and api_retries nonnegative")
+        if not 0 <= self.solver_temperature <= 2 or not 0 <= self.proposer_temperature <= 2:
+            raise ValueError("Model temperatures must be in [0, 2]")
+
+    def resolved_api_base(self) -> str:
+        value = os.getenv(self.api_base_env, "") if self.api_base_env else self.api_base
+        if not value:
+            raise ValueError(f"Model {self.name!r} has no API base URL")
+        return value
+
+    def resolved_api_key(self) -> str:
+        if not self.api_key_env:
+            return ""
+        value = os.getenv(self.api_key_env)
+        if not value:
+            raise ValueError(f"Model {self.name!r} requires {self.api_key_env} to be set")
+        return value
+
+    def public_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class DatasetConfig:
+    name: str
+    revision: str | None = None
+    bigcode_version: str = "v0.1.4"
+    math_validation_fraction: float = 0.15
+    code_grader_image: str | None = None
+    code_grader_timeout_seconds: int = 7200
+    code_grader_parallel: int = 4
+    code_grader_memory: str = "16g"
+    code_grader_cpus: int = 4
+
+    def __post_init__(self) -> None:
+        if self.name not in DATASET_NAMES:
+            raise ValueError(f"Unknown dataset name: {self.name}")
+        if not 0 < self.math_validation_fraction < 1:
+            raise ValueError("math_validation_fraction must be in (0, 1)")
+        if min(self.code_grader_timeout_seconds, self.code_grader_parallel, self.code_grader_cpus) < 1:
+            raise ValueError("BigCodeBench grader resource limits must be positive")
+
+
+@dataclass(frozen=True)
+class ExperimentConfig:
+    models: tuple[ModelConfig, ...]
+    datasets: tuple[DatasetConfig, ...]
+    epochs: int = 10
+    seeds: tuple[int, ...] = (0, 1, 2)
+    validation_fractions: tuple[float, ...] = (0.25, 0.5, 1.0)
+    candidate_count: int = 4
+    output_dir: str = "runs"
+    max_feedback_chars: int = 24_000
+
+    def __post_init__(self) -> None:
+        if not self.models:
+            raise ValueError("At least one model is required")
+        if not self.datasets:
+            raise ValueError("At least one dataset is required")
+        if len({m.name for m in self.models}) != len(self.models):
+            raise ValueError("Model names must be unique")
+        if len({d.name for d in self.datasets}) != len(self.datasets):
+            raise ValueError("Dataset names must be unique")
+        if any(d.name not in DATASET_NAMES for d in self.datasets):
+            raise ValueError(f"Dataset names must be one of {DATASET_NAMES}")
+        if self.epochs < 1 or self.candidate_count < 1:
+            raise ValueError("epochs and candidate_count must be positive")
+        if not self.seeds or not self.validation_fractions:
+            raise ValueError("seeds and validation_fractions cannot be empty")
+        if len(set(self.seeds)) != len(self.seeds):
+            raise ValueError("seeds must be unique")
+        if len(set(self.validation_fractions)) != len(self.validation_fractions):
+            raise ValueError("validation_fractions must be unique")
+        if any(not 0 < x <= 1 for x in self.validation_fractions):
+            raise ValueError("validation_fractions must be in (0, 1]")
+        if 1.0 not in self.validation_fractions:
+            raise ValueError("validation_fractions must include 1.0")
+        if not 0 < self.max_feedback_chars:
+            raise ValueError("max_feedback_chars must be positive")
+
+    def public_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def load_config(path: str | Path) -> ExperimentConfig:
+    import yaml
+
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Configuration must be a YAML mapping")
+    models_raw = raw.get("models", [])
+    datasets_raw = raw.get("datasets", [])
+    if not isinstance(models_raw, list) or not isinstance(datasets_raw, list):
+        raise ValueError("models and datasets must be YAML lists")
+    models = tuple(ModelConfig(**item) for item in models_raw)
+    datasets = tuple(DatasetConfig(**item) for item in datasets_raw)
+    fields = {k: v for k, v in raw.items() if k not in {"models", "datasets"}}
+    if "seeds" in fields:
+        fields["seeds"] = tuple(fields["seeds"])
+    if "validation_fractions" in fields:
+        fields["validation_fractions"] = tuple(fields["validation_fractions"])
+    return ExperimentConfig(models=models, datasets=datasets, **fields)

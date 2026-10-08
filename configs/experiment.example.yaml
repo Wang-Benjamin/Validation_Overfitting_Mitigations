@@ -1,0 +1,35 @@
+# Replace the three model identifiers and endpoint environment variables with
+# the exact checkpoints used in your experiment. No API keys are stored here.
+models:
+  - name: llama
+    model: openai/REPLACE_WITH_LLAMA_MODEL_ID
+    api_base_env: LLAMA_API_BASE
+    # api_key_env: LLAMA_API_KEY  # enable for an authenticated endpoint
+  - name: deepseek
+    model: openai/REPLACE_WITH_DEEPSEEK_MODEL_ID
+    api_base_env: DEEPSEEK_API_BASE
+    # api_key_env: DEEPSEEK_API_KEY
+  - name: qwen
+    model: openai/REPLACE_WITH_QWEN_MODEL_ID
+    api_base_env: QWEN_API_BASE
+    # api_key_env: QWEN_API_KEY
+
+datasets:
+  - name: math
+    math_validation_fraction: 0.15
+  - name: bigcodebench
+    bigcode_version: v0.1.4
+    # Supply a pinned, reviewed Docker image or image digest before code runs.
+    code_grader_image: null
+    code_grader_timeout_seconds: 7200
+    code_grader_parallel: 4
+    code_grader_memory: 16g
+    code_grader_cpus: 4
+  - name: mmlu_pro
+
+epochs: 10
+seeds: [0, 1, 2]
+validation_fractions: [0.25, 0.5, 1.0]
+candidate_count: 4
+output_dir: runs
+max_feedback_chars: 24000
