@@ -145,11 +145,14 @@ def load_dataset_bundle(
                             category=str(row.get("type") or subject),
                         )
                     )
+        # The published MATH training split repeats some problems, and a few
+        # may also appear in the published test split. Remove them before the
+        # seeded split so one problem never lands in two splits.
         published_train_count = len(published_train)
-        published_train, dropped_train_ids = _deduplicate_examples(published_train)
+        usable_train, dropped_train_ids = _deduplicate_math_train(published_train, published_test)
         if rows_by_split is None and (published_train_count, len(published_test)) != (7500, 5000):
             raise ValueError("published MATH split counts changed; expected 7500 train / 5000 test")
-        shuffled = _shuffle(published_train, seed)
+        shuffled = _shuffle(usable_train, seed)
         n_val = round(len(shuffled) * validation_fraction)
         if n_val == 0 or n_val == len(shuffled):
             raise ValueError("MATH needs at least one training and one validation example")
@@ -165,8 +168,8 @@ def load_dataset_bundle(
                 "published_train_count": published_train_count,
                 "published_test_count": len(published_test),
                 "validation_fraction_of_published_train": validation_fraction,
-                "deduplicated_train_count": len(dropped_train_ids),
-                "dropped_duplicate_train_ids": dropped_train_ids,
+                "deduplicated_count": sum(len(ids) for ids in dropped_train_ids.values()),
+                "dropped_train_ids": dropped_train_ids,
             },
         )
     elif dataset == "bigcodebench":
@@ -422,6 +425,54 @@ def _assert_disjoint(bundle: DatasetBundle) -> None:
             if other_split is not None and other_split != split:
                 raise ValueError(f"task text appears in both {other_split} and {split}: {example.id}")
             seen_tasks[normalized_task] = split
+
+
+def _normalize_task(task: str) -> str:
+    return re.sub(r"\s+", " ", task).strip()
+
+
+def _deduplicate_math_train(
+    train: Sequence[Example], test: Sequence[Example]
+) -> tuple[list[Example], dict[str, list[str]]]:
+    """Drop repeated MATH training problems before the train/validation split.
+
+    A training problem whose text is also in the published test split is dropped.
+    Repeated training problems keep their first copy when every copy has the same
+    boxed answer; when the boxed answers differ, the label is ambiguous and every
+    copy is dropped.
+    """
+
+    from .graders import extract_last_boxed
+
+    test_tasks = {_normalize_task(example.task) for example in test}
+    groups: dict[str, list[Example]] = {}
+    for example in train:
+        groups.setdefault(_normalize_task(example.task), []).append(example)
+
+    kept: list[Example] = []
+    dropped: dict[str, list[str]] = {
+        "overlaps_test": [],
+        "repeated_in_train": [],
+        "conflicting_answers": [],
+    }
+
+    for task, group in groups.items():
+        if task in test_tasks:
+            dropped["overlaps_test"].extend(example.id for example in group)
+            continue
+
+        answers = {
+            re.sub(r"\s+", "", extract_last_boxed(str(example.grading_payload["solution"])) or "")
+            for example in group
+        }
+        if len(answers) > 1:
+            dropped["conflicting_answers"].extend(example.id for example in group)
+            continue
+
+        kept.append(group[0])
+        dropped["repeated_in_train"].extend(example.id for example in group[1:])
+
+    return kept, dropped
 
 
 def _deduplicate_examples(examples: Sequence[Example]) -> tuple[list[Example], list[str]]:

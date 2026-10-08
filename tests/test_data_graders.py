@@ -134,34 +134,41 @@ class DatasetAdapterTests(unittest.TestCase):
                 rows_by_split={"validation": rows[:2], "test": rows[2:] + [conflicting]},
             )
 
-    def test_math_repeated_task_in_train_is_collapsed_before_split(self):
+    def test_math_training_copy_of_a_test_problem_is_dropped(self):
         bundle = load_dataset_bundle(
             "math", seed=0, validation_fraction=0.5,
             rows_by_split={
                 "train": [
-                    {"problem": "Same task", "solution": r"\boxed{1}", "type": "algebra"},
-                    {"problem": "Same task", "solution": r"\boxed{1}", "type": "algebra"},
-                    {"problem": "Different task", "solution": r"\boxed{2}", "type": "algebra"},
+                    {"problem": "Same task", "solution": r"\boxed{1}"},
+                    {"problem": "Different task", "solution": r"\boxed{2}"},
+                    {"problem": "Third task", "solution": r"\boxed{3}"},
                 ],
-                "test": [{"problem": "Held-out task", "solution": r"\boxed{3}", "type": "algebra"}],
+                "test": [{"problem": "Same  task", "solution": r"\boxed{1}"}],
             },
         )
-        tasks = [ex.task for ex in bundle.train + bundle.validation]
-        self.assertEqual(len(tasks), len(set(tasks)))
-        self.assertEqual(len(bundle.train) + len(bundle.validation), 2)
+        training_tasks = {ex.task for ex in bundle.train + bundle.validation}
+        self.assertEqual(training_tasks, {"Different task", "Third task"})
+        self.assertEqual(bundle.metadata["dropped_train_ids"]["overlaps_test"], ["math/fixture/train/0"])
 
-    def test_exact_cross_split_duplicate_task_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "task text appears"):
-            load_dataset_bundle(
-                "math", seed=0, validation_fraction=0.5,
-                rows_by_split={
-                    "train": [
-                        {"problem": "Same task", "solution": r"\boxed{1}"},
-                        {"problem": "Different task", "solution": r"\boxed{2}"},
-                    ],
-                    "test": [{"problem": "Same task", "solution": r"\boxed{1}"}],
-                },
-            )
+    def test_math_repeated_training_problems_are_deduplicated(self):
+        train = [
+            {"problem": "Repeated task", "solution": r"First write-up \boxed{4}"},
+            {"problem": "Ambiguous task", "solution": r"\boxed{1}"},
+            {"problem": "Repeated  task", "solution": r"Second write-up \boxed{ 4 }"},
+            {"problem": "Ambiguous task", "solution": r"\boxed{2}"},
+        ] + [{"problem": f"Unique task {i}", "solution": rf"\boxed{{{i}}}"} for i in range(6)]
+        bundle = load_dataset_bundle(
+            "math", seed=0, validation_fraction=0.25,
+            rows_by_split={"train": train, "test": [{"problem": "Held out", "solution": r"\boxed{0}"}]},
+        )
+        examples = bundle.train + bundle.validation
+        self.assertEqual(len(examples), 7)
+        self.assertEqual([ex.id for ex in examples if ex.task.startswith("Repeated")], ["math/fixture/train/0"])
+        self.assertFalse(any(ex.task == "Ambiguous task" for ex in examples))
+        dropped = bundle.metadata["dropped_train_ids"]
+        self.assertEqual(dropped["repeated_in_train"], ["math/fixture/train/2"])
+        self.assertEqual(dropped["conflicting_answers"], ["math/fixture/train/1", "math/fixture/train/3"])
+        self.assertEqual(bundle.metadata["deduplicated_count"], 3)
 
 
 class GraderTests(unittest.TestCase):

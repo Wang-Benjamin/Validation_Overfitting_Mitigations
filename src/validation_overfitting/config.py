@@ -32,14 +32,23 @@ class ModelConfig:
             raise ValueError("Model temperatures must be in [0, 2]")
 
     def resolved_api_base(self) -> str:
-        value = os.getenv(self.api_base_env, "") if self.api_base_env else self.api_base
-        if not value:
-            raise ValueError(f"Model {self.name!r} has no API base URL")
-        return value
+        # Prefer an explicitly-set environment variable when it contains a
+        # nonempty value. Otherwise fall back to the configured `api_base`.
+        if self.api_base_env:
+            env_value = os.getenv(self.api_base_env)
+            if env_value and env_value.strip():
+                return env_value
+        if self.api_base and str(self.api_base).strip():
+            return self.api_base
+        raise ValueError(f"Model {self.name!r} has no API base URL")
 
-    def resolved_api_key(self) -> str:
+    def resolved_api_key(self) -> str | None:
+        # Return None when no API key environment variable is configured so
+        # downstream callers can allow the LM client to apply its own
+        # environment-based fallbacks. An explicit empty string was being
+        # forwarded to the router and caused an "empty credential" error.
         if not self.api_key_env:
-            return ""
+            return None
         value = os.getenv(self.api_key_env)
         if not value:
             raise ValueError(f"Model {self.name!r} requires {self.api_key_env} to be set")

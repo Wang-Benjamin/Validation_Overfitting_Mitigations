@@ -34,7 +34,7 @@ fine-tune model weights: the experimental intervention is the skill document.
 
 | Dataset | Task and split policy | Grader |
 | --- | --- | --- |
-| [MATH](https://huggingface.co/datasets/baber/hendrycks_math) | Keep its 5,000 published test examples; take 15% of its 7,500 published training examples for validation. | Extract the final boxed answer and use `math-verify` equivalence. |
+| [MATH](https://huggingface.co/datasets/baber/hendrycks_math) | Keep its 5,000 published test examples; drop repeated training problems and training copies of test problems, then take 15% of the remaining published training examples for validation. | Extract the final boxed answer and use `math-verify` equivalence. |
 | [BigCodeBench](https://huggingface.co/datasets/bigcode/bigcodebench) | Use the Instruct prompt from one configured version and seeded 70/15/15 splits. | Run the official evaluator in an isolated Docker container; all tests stay hidden until grading. |
 | [MMLU-Pro](https://huggingface.co/datasets/TIGER-Lab/MMLU-Pro) | Repartition its labeled validation and test records 70/15/15, stratified by category. These scores are not leaderboard-comparable. | Exact answer-option letter. |
 

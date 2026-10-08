@@ -3,6 +3,7 @@
 models:
   - name: llama
     model: openai/Meta-Llama-3-8B
+    api_base: https://api.openai.com/v1
     api_base_env: LLAMA_API_BASE
     # api_key_env: LLAMA_API_KEY  # enable for an authenticated endpoint
   - name: deepseek
