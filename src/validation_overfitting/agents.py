@@ -15,6 +15,8 @@ import json
 from contextlib import nullcontext
 from typing import Any, Callable, Mapping, Sequence
 
+from .progress import progress
+
 
 _SOLVER_INSTRUCTIONS = (
     "Solve the task using the current reusable skill document. The task is the "
@@ -309,11 +311,16 @@ def _run_proposal(
             max_summary_chars=max_summary_chars,
         )
         memory = _read_output(result, "updated_summary")
+        progress(f"summary chunk {chunk_number}/{len(chunks)}: memory {len(memory)} characters")
         # An over-long memory is first sent back to the summarizer to be
         # shortened; only a memory that stays too long is an error.
         for _ in range(_MAX_SUMMARY_COMPRESSIONS):
             if len(memory) <= max_summary_chars:
                 break
+            progress(
+                f"summary chunk {chunk_number}/{len(chunks)}: memory over {max_summary_chars} "
+                "characters, asking for a shorter version"
+            )
             result = call(
                 summarizer,
                 domain=domain,
@@ -339,6 +346,7 @@ def _run_proposal(
     candidates: list[str] = []
     seen = {skill.strip()} if skill.strip() else set()
     for candidate_number in range(1, count + 1):
+        progress(f"writing candidate skill {candidate_number}/{count}")
         for attempt in range(1, max_duplicate_retries + 2):
             result = call(
                 candidate_generator,

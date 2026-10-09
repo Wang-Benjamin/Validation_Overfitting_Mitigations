@@ -1,1 +1,5 @@
-nohup: ignoring input
+[2026-10-09 09:00:40] epoch 1/20 (attempt 6): solving 1000 training problems; current validation 64.53%, test 63.86%
+2026/10/09 09:02:14 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 09:02:41 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 09:03:14 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 09:03:50 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.

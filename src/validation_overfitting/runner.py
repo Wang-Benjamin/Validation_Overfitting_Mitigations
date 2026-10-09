@@ -13,6 +13,7 @@ from .data import DatasetBundle, Example
 from .dspy_evaluation import evaluate_with_dspy
 from .graders import GradeResult, grade_many
 from .metrics import accuracy
+from .progress import progress
 from .reporting import RunStore
 
 
@@ -273,6 +274,10 @@ def run_experiment(
         skill_version = 0
         current_skill_attempt = 0
         store.save_skill(skill_version, current_skill)
+        progress(
+            f"baseline: scoring {len(selected_val)} validation and {len(bundle.test)} test problems "
+            "with an empty skill"
+        )
         val_accuracy, val_records = _evaluate(
             selected_val, solver=solver, skill=current_skill, code_grader=code_grader
         )
@@ -301,6 +306,7 @@ def run_experiment(
         }
         store.save_baseline(baseline_event)
         store.append_event(baseline_event)
+        progress(f"baseline done: validation {val_accuracy:.2%}, test {test_accuracy:.2%}")
         far_numerator = far_denominator = 0
         first_epoch = 1
         baseline_val_accuracy = val_accuracy
@@ -324,8 +330,16 @@ def run_experiment(
         epoch_train = training_subset(
             bundle.train, spec.train_examples, seed=spec.seed, epoch=epoch, mode=spec.train_sampling
         )
+        progress(
+            f"epoch {epoch}/{spec.epochs} (attempt {attempt}): solving {len(epoch_train)} training problems; "
+            f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
+        )
         train_accuracy, train_records = _evaluate(
             epoch_train, solver=solver, skill=current_skill, code_grader=code_grader
+        )
+        progress(
+            f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
+            f"then writing {spec.candidate_count} candidate skills"
         )
         train_records = _training_feedback_records(epoch_train, train_records)
         store.save_predictions("train", epoch, train_records, attempt=attempt)
@@ -336,8 +350,16 @@ def run_experiment(
 
         candidate_scores: list[float] = []
         for index, candidate_skill in enumerate(candidates):
+            progress(
+                f"epoch {epoch}: scoring candidate {index + 1}/{len(candidates)} "
+                f"on {len(selected_val)} validation problems"
+            )
             candidate_score, candidate_records = _evaluate(
                 selected_val, solver=solver, skill=candidate_skill, code_grader=code_grader
+            )
+            progress(
+                f"epoch {epoch}: candidate {index + 1} validation {candidate_score:.2%} "
+                f"(to beat: {val_accuracy:.2%})"
             )
             cumulative_val_evals += len(selected_val)
             store.save_candidate(
@@ -355,6 +377,10 @@ def run_experiment(
         accepted = candidate_scores[best_index] > val_accuracy
         if accepted:
             candidate_skill = candidates[best_index]
+            progress(
+                f"epoch {epoch}: accepted candidate {best_index + 1}; "
+                f"scoring {len(bundle.test)} test problems"
+            )
             next_test_accuracy, test_records = _evaluate(
                 bundle.test, solver=solver, skill=candidate_skill, code_grader=code_grader
             )
@@ -402,6 +428,10 @@ def run_experiment(
             event["train_size"] = len(epoch_train)
             event["train_ids_sha256"] = _ids_hash(epoch_train)
         store.append_event(event)
+        progress(
+            f"epoch {epoch} done: validation {val_accuracy:.2%}, test {test_accuracy:.2%} "
+            f"({'accepted a new skill' if accepted else 'kept the previous skill'})"
+        )
 
     return {
         "model": spec.model,
