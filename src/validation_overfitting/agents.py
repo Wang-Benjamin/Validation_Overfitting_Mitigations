@@ -28,8 +28,18 @@ _SUMMARY_INSTRUCTIONS = (
     "character of this feedback chunk, including any continuation of a split "
     "record. Preserve concrete, generalizable lessons and failure modes; do not "
     "memorize reference answers or copy examples into the skill. The next chunk "
-    "will receive only your updated memory. Keep it concise."
+    "will receive only your updated memory. Keep it concise: the updated memory "
+    "must be at most max_summary_chars characters, so merge overlapping lessons "
+    "and drop the least useful ones instead of only appending."
 )
+
+# Sent in place of a feedback chunk when an updated memory is over the limit.
+_SUMMARY_COMPRESSION_REQUEST = (
+    "[No new feedback. The memory above is {length} characters, over the limit "
+    "of {limit}. Rewrite it in at most {limit} characters: merge overlapping "
+    "lessons, keep the most general and most frequent ones, and drop the rest.]"
+)
+_MAX_SUMMARY_COMPRESSIONS = 2
 
 _PROPOSAL_INSTRUCTIONS = (
     "Write one complete replacement skill document for future tasks in this "
@@ -296,12 +306,32 @@ def _run_proposal(
             feedback_chunk=chunk,
             chunk_number=chunk_number,
             total_chunks=len(chunks),
+            max_summary_chars=max_summary_chars,
         )
         memory = _read_output(result, "updated_summary")
+        # An over-long memory is first sent back to the summarizer to be
+        # shortened; only a memory that stays too long is an error.
+        for _ in range(_MAX_SUMMARY_COMPRESSIONS):
+            if len(memory) <= max_summary_chars:
+                break
+            result = call(
+                summarizer,
+                domain=domain,
+                current_skill=skill,
+                previous_summary=memory,
+                feedback_chunk=_SUMMARY_COMPRESSION_REQUEST.format(
+                    length=len(memory), limit=max_summary_chars
+                ),
+                chunk_number=chunk_number,
+                total_chunks=len(chunks),
+                max_summary_chars=max_summary_chars,
+            )
+            memory = _read_output(result, "updated_summary")
         if len(memory) > max_summary_chars:
             raise ValueError(
-                "training feedback summary exceeded max_summary_chars; "
-                "increase the limit or shorten the summarizer response"
+                "training feedback summary exceeded max_summary_chars after "
+                f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts; increase the "
+                "limit or shorten the summarizer response"
             )
     if not chunks:
         memory = "No training feedback was provided."
@@ -349,7 +379,7 @@ def _skill_proposer_program(
             super().__init__()
             self.summarizer = dspy.Predict(
                 dspy.Signature(
-                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks -> updated_summary",
+                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
                     _SUMMARY_INSTRUCTIONS,
                 )
             )
@@ -423,7 +453,7 @@ class SkillProposer:
                 summary_predictor
                 if summary_predictor is not None
                 else _predictor(
-                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks -> updated_summary",
+                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
                     _SUMMARY_INSTRUCTIONS,
                 )
             )

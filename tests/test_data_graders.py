@@ -194,6 +194,19 @@ class GraderTests(unittest.TestCase):
     def test_nested_math_box_extraction(self):
         self.assertEqual(extract_last_boxed(r"First \boxed{0}, then \boxed{\frac{1}{2}}"), r"\frac{1}{2}")
 
+    def test_unbraced_math_box_extraction(self):
+        # Two MATH training solutions (algebra/train/888 and 1011) write \boxed 2 without braces.
+        self.assertEqual(extract_last_boxed(r"our answer is $\boxed 2$."), "2")
+        self.assertEqual(extract_last_boxed(r"so $x^2 + y^2 = \boxed 9$."), "9")
+        self.assertEqual(extract_last_boxed(r"$\boxed 3$ and later $\boxed{\frac{1}{4}}$"), r"\frac{1}{4}")
+        self.assertEqual(extract_last_boxed(r"$\boxed{1}$ then $\boxed 7$"), "7")
+        self.assertEqual(extract_last_boxed(r"\fbox {5}"), "5")
+        self.assertIsNone(extract_last_boxed(r"\boxedx 5"))
+        self.assertIsNone(extract_last_boxed("no answer here"))
+        example = Example("math/algebra/train/1011", "math", "Find x^2+y^2.", {"solution": r"$x^2 + y^2 = \boxed 9$."})
+        self.assertTrue(grade(example, r"The answer is \boxed{9}.").correct)
+        self.assertFalse(grade(example, r"The answer is \boxed{8}.").correct)
+
     def test_mmlu_choice_grading_rejects_ambiguous_letters(self):
         example = Example("mmlu_pro/test/1", "mmlu_pro", "Question", {"answer": "B", "options_count": 4})
         self.assertTrue(grade(example, "Final answer: (B)").correct)

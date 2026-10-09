@@ -159,6 +159,42 @@ class ProposerTests(unittest.TestCase):
         self.assertEqual([call["candidate_number"] for call in proposal_calls], [1, 2, 3, 4])
         self.assertEqual(proposal_calls[1]["previous_candidates"], "complete-skill-1")
 
+    def test_overlong_summary_is_compressed_before_continuing(self) -> None:
+        summary_calls: list[dict] = []
+
+        def summarize(**kwargs: object) -> dict[str, str]:
+            summary_calls.append(kwargs)
+            if str(kwargs["feedback_chunk"]).startswith("[No new feedback."):
+                return {"updated_summary": "short lessons"}
+            return {"updated_summary": "x" * 50}
+
+        proposer = SkillProposer(
+            summary_predictor=summarize,
+            proposal_predictor=lambda **kw: {"skill_document": "skill"},
+            max_summary_chars=20,
+        )
+        proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 1, "math")
+        self.assertEqual(len(summary_calls), 2)
+        self.assertEqual(summary_calls[0]["max_summary_chars"], 20)
+        self.assertIn("50 characters, over the limit of 20", summary_calls[1]["feedback_chunk"])
+        self.assertEqual(summary_calls[1]["previous_summary"], "x" * 50)
+
+    def test_summary_that_stays_too_long_is_an_error(self) -> None:
+        calls: list[dict] = []
+
+        def summarize(**kwargs: object) -> dict[str, str]:
+            calls.append(kwargs)
+            return {"updated_summary": "x" * 50}
+
+        proposer = SkillProposer(
+            summary_predictor=summarize,
+            proposal_predictor=lambda **kw: {"skill_document": "skill"},
+            max_summary_chars=20,
+        )
+        with self.assertRaisesRegex(ValueError, "exceeded max_summary_chars after 2 compression attempts"):
+            proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 1, "math")
+        self.assertEqual(len(calls), 3)
+
     def test_rejects_explicit_validation_record(self) -> None:
         proposer = SkillProposer(summary_predictor=lambda **kw: None, proposal_predictor=lambda **kw: None)
         with self.assertRaisesRegex(ValueError, "not from the training split"):

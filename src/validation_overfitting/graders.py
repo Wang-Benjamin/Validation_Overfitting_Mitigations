@@ -65,19 +65,31 @@ def grade_many(
 
 
 def extract_last_boxed(text: str) -> str | None:
-    """Extract the final balanced ``\\boxed{...}`` / ``\\fbox{...}`` expression."""
+    """Extract the final ``\\boxed{...}`` / ``\\fbox{...}`` expression.
 
-    matches = list(re.finditer(r"\\(?:boxed|fbox)\s*\{", text))
+    Braced forms are matched with balanced braces. A few MATH reference
+    solutions write ``\\boxed 9`` without braces; as in the original MATH
+    evaluation code, that answer runs to the next ``$``.
+    """
+
+    matches = list(re.finditer(r"\\(?:boxed|fbox)(?![A-Za-z])", text))
     for match in reversed(matches):
-        start = match.end()
-        depth = 1
-        for index in range(start, len(text)):
-            if text[index] == "{" and (index == 0 or text[index - 1] != "\\"):
-                depth += 1
-            elif text[index] == "}" and (index == 0 or text[index - 1] != "\\"):
-                depth -= 1
-                if depth == 0:
-                    return text[start:index].strip()
+        rest = text[match.end():]
+        stripped = rest.lstrip()
+        if stripped.startswith("{"):
+            start = match.end() + (len(rest) - len(stripped)) + 1
+            depth = 1
+            for index in range(start, len(text)):
+                if text[index] == "{" and (index == 0 or text[index - 1] != "\\"):
+                    depth += 1
+                elif text[index] == "}" and (index == 0 or text[index - 1] != "\\"):
+                    depth -= 1
+                    if depth == 0:
+                        return text[start:index].strip()
+        elif rest[:1].isspace():
+            answer = stripped.split("$", 1)[0].strip()
+            if answer:
+                return answer
     return None
 
 

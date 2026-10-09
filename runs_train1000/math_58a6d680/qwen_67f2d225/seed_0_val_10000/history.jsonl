@@ -1,2 +1,4 @@
 {"cumulative_validation_evaluations": 1125, "dataset": "math", "epoch": 0, "far_denominator": 0, "far_numerator": 0, "far_rate": null, "model": "qwen", "record_type": "baseline", "seed": 0, "skill_version": 0, "test_accuracy": 0.6386, "train_accuracy": null, "validation_accuracy": 0.6453333333333333, "validation_fraction": 1.0, "validation_size": 1125}
 {"attempt": 0, "epoch": 1, "record_type": "epoch_attempt_start"}
+{"attempt": 1, "epoch": 1, "record_type": "epoch_attempt_start"}
+{"attempt": 2, "epoch": 1, "record_type": "epoch_attempt_start"}
