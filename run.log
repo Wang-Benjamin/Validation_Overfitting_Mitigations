@@ -1,3 +1,4 @@
 nohup: ignoring input
-2026/10/09 03:07:45 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
-2026/10/09 03:09:15 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 04:19:38 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 04:20:05 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.
+2026/10/09 04:20:39 WARNING dspy.clients.lm: LM response was truncated; increase max_tokens or inspect history.

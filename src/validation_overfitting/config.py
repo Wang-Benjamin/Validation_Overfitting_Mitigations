@@ -9,6 +9,7 @@ from typing import Any
 
 
 DATASET_NAMES = ("math", "bigcodebench", "mmlu_pro")
+TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,9 @@ class ExperimentConfig:
     candidate_count: int = 4
     output_dir: str = "runs"
     max_feedback_chars: int = 24_000
+    # None uses the whole training split every epoch (the original protocol).
+    train_examples: int | None = None
+    train_sampling: str = "fixed"
 
     def __post_init__(self) -> None:
         if not self.models:
@@ -113,6 +117,14 @@ class ExperimentConfig:
             raise ValueError("validation_fractions must be in (0, 1]")
         if 1.0 not in self.validation_fractions:
             raise ValueError("validation_fractions must include 1.0")
+        if self.train_examples is not None and (
+            isinstance(self.train_examples, bool)
+            or not isinstance(self.train_examples, int)
+            or self.train_examples < 1
+        ):
+            raise ValueError("train_examples must be a positive integer or null")
+        if self.train_sampling not in TRAIN_SAMPLING_MODES:
+            raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
         if not 0 < self.max_feedback_chars:
             raise ValueError("max_feedback_chars must be positive")
 

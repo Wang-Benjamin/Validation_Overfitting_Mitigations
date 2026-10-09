@@ -12,7 +12,7 @@ from validation_overfitting.config import DatasetConfig, ExperimentConfig, Model
 from validation_overfitting.data import DatasetBundle, Example
 from validation_overfitting.reporting import RunStore
 from validation_overfitting.runner import (
-    RunSpec, _training_feedback_records, run_experiment, validation_subset,
+    RunSpec, _training_feedback_records, run_experiment, training_subset, validation_subset,
 )
 
 
@@ -69,6 +69,80 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((len(small), len(medium), len(full)), (5, 10, 20))
         self.assertEqual(small, medium[:5])
         self.assertEqual(medium, full[:10])
+
+    def test_training_subset_modes(self) -> None:
+        pool = tuple(_example("train", index) for index in range(50))
+        self.assertEqual(training_subset(pool, None, seed=3, epoch=1), pool)
+        self.assertEqual(training_subset(pool, 50, seed=3, epoch=1), pool)
+        fixed_1 = training_subset(pool, 10, seed=3, epoch=1)
+        fixed_2 = training_subset(pool, 10, seed=3, epoch=2)
+        self.assertEqual(len(fixed_1), 10)
+        self.assertEqual(len({ex.id for ex in fixed_1}), 10)
+        self.assertEqual(fixed_1, fixed_2)
+        self.assertEqual(fixed_1, training_subset(tuple(reversed(pool)), 10, seed=3, epoch=7))
+        self.assertNotEqual(fixed_1, training_subset(pool, 10, seed=4, epoch=1))
+        per_1 = training_subset(pool, 10, seed=3, epoch=1, mode="per_epoch")
+        per_2 = training_subset(pool, 10, seed=3, epoch=2, mode="per_epoch")
+        self.assertEqual(per_1, training_subset(pool, 10, seed=3, epoch=1, mode="per_epoch"))
+        self.assertNotEqual(per_1, per_2)
+        with self.assertRaises(ValueError):
+            training_subset(pool, 10, seed=3, epoch=1, mode="sometimes")
+
+    def test_sampled_training_split_feeds_only_the_sample(self) -> None:
+        bundle = DatasetBundle(
+            name="mmlu_pro",
+            train=tuple(_example("train", index) for index in range(6)),
+            validation=self.bundle.validation,
+            test=self.bundle.test,
+            revision="fixture",
+            seed=0,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            solver = FakeSolver()
+            proposer = FakeProposer()
+            spec = RunSpec(
+                model="fixture", dataset="mmlu_pro", seed=0, validation_fraction=1.0,
+                epochs=2, candidate_count=2, train_examples=2, train_sampling="per_epoch",
+            )
+            run_experiment(bundle, solver=solver, proposer=proposer, store=store, spec=spec)
+            self.assertEqual([len(batch) for batch in proposer.calls], [2, 2])
+            train_tasks = [task for task, _, _ in solver.calls if task.startswith("train")]
+            self.assertEqual(len(train_tasks), 4)
+            expected = [
+                training_subset(bundle.train, 2, seed=0, epoch=epoch, mode="per_epoch")
+                for epoch in (1, 2)
+            ]
+            self.assertEqual(
+                [[record["id"] for record in batch] for batch in proposer.calls],
+                [[example.id for example in sample] for sample in expected],
+            )
+            self.assertEqual(
+                store.load_manifest()["train_sampling"],
+                {"examples_per_epoch": 2, "mode": "per_epoch", "pool_size": 6},
+            )
+            epochs = [event for event in store.load_history() if event["record_type"] == "epoch"]
+            self.assertEqual([event["train_size"] for event in epochs], [2, 2])
+
+    def test_full_split_runs_keep_their_manifest_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            spec = RunSpec(model="fixture", dataset="mmlu_pro", seed=0, validation_fraction=1.0,
+                           epochs=1, candidate_count=2)
+            run_experiment(self.bundle, solver=FakeSolver(), proposer=FakeProposer(), store=store, spec=spec)
+            self.assertNotIn("train_sampling", store.load_manifest())
+            epoch = [e for e in store.load_history() if e["record_type"] == "epoch"][0]
+            self.assertNotIn("train_size", epoch)
+
+    def test_train_examples_config_validation(self) -> None:
+        models = (ModelConfig(name="m", model="openai/m", api_base="http://x"),)
+        datasets = (DatasetConfig(name="math"),)
+        ExperimentConfig(models=models, datasets=datasets, train_examples=1000, train_sampling="per_epoch")
+        for bad in (0, -5, True, 2.5):
+            with self.assertRaises(ValueError):
+                ExperimentConfig(models=models, datasets=datasets, train_examples=bad)
+        with self.assertRaises(ValueError):
+            ExperimentConfig(models=models, datasets=datasets, train_sampling="random")
 
     def test_coding_test_cases_enter_feedback_after_grading(self) -> None:
         example = Example(
@@ -158,6 +232,52 @@ class RunnerTests(unittest.TestCase):
             store = RunStore(results[0]["run_dir"])
             self.assertEqual(store.last_completed_epoch(), 1)
             self.assertEqual(store.load_manifest()["dataset"], "mmlu_pro")
+
+    def test_cli_records_training_sample_and_keeps_existing_runs_resumable(self) -> None:
+        bundle = DatasetBundle(
+            name="mmlu_pro",
+            train=tuple(_example("train", index) for index in range(6)),
+            validation=self.bundle.validation,
+            test=self.bundle.test,
+            revision="fixture",
+            seed=0,
+        )
+        patches = (
+            patch("validation_overfitting.cli.load_dataset_bundle", return_value=bundle),
+            patch("validation_overfitting.cli.make_dspy_lm", return_value=object()),
+            patch("validation_overfitting.cli.Solver", side_effect=lambda **kwargs: FakeSolver()),
+            patch("validation_overfitting.cli.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            def config(**extra):
+                return ExperimentConfig(
+                    models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+                    datasets=(DatasetConfig(name="mmlu_pro"),),
+                    epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
+                    output_dir=temp, **extra,
+                )
+            with patches[0], patches[1], patches[2], patches[3]:
+                full = run_configured(config(), plot=False)
+                # Same run directory again with sampling on must be refused, not mixed.
+                with self.assertRaisesRegex(ValueError, "Existing artifact differs"):
+                    run_configured(config(train_examples=2), plot=False)
+                saved = RunStore(full[0]["run_dir"]).load_config()
+                self.assertNotIn("train_examples", saved)
+                estimate = estimate_configured(config(train_examples=2))
+            self.assertEqual(estimate["runs"][0]["train_size"], 2)
+            self.assertEqual(estimate["runs"][0]["train_pool_size"], 6)
+
+        with tempfile.TemporaryDirectory() as temp:
+            sampled_config = ExperimentConfig(
+                models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+                datasets=(DatasetConfig(name="mmlu_pro"),),
+                epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
+                output_dir=temp, train_examples=2,
+            )
+            with patches[0], patches[1], patches[2], patches[3]:
+                sampled = run_configured(sampled_config, plot=False)
+            saved = RunStore(sampled[0]["run_dir"]).load_config()
+            self.assertEqual((saved["train_examples"], saved["train_sampling"]), (2, "fixed"))
 
     def test_estimate_counts_solver_calls_without_model(self) -> None:
         config = ExperimentConfig(

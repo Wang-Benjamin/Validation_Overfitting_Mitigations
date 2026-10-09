@@ -29,9 +29,11 @@ datasets:
     code_grader_cpus: 4
   - name: mmlu_pro
 
-epochs: 50
+epochs: 20
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
-output_dir: runs
+output_dir: runs_train1000
 max_feedback_chars: 24000
+train_examples: 1000
+train_sampling: per_epoch

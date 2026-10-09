@@ -141,19 +141,22 @@ def run_configured(
                 for fraction in fractions:
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
                     store = RunStore(run_dir)
-                    store.save_config(
-                        {
-                            "model": model.public_dict(),
-                            "resolved_api_base": model.resolved_api_base(),
-                            "dataset": dataset_config.name,
-                            "dataset_config": dataset_config.__dict__,
-                            "seed": seed,
-                            "validation_fraction": fraction,
-                            "epochs": config.epochs,
-                            "candidate_count": config.candidate_count,
-                            "max_feedback_chars": config.max_feedback_chars,
-                        }
-                    )
+                    run_config = {
+                        "model": model.public_dict(),
+                        "resolved_api_base": model.resolved_api_base(),
+                        "dataset": dataset_config.name,
+                        "dataset_config": dataset_config.__dict__,
+                        "seed": seed,
+                        "validation_fraction": fraction,
+                        "epochs": config.epochs,
+                        "candidate_count": config.candidate_count,
+                        "max_feedback_chars": config.max_feedback_chars,
+                    }
+                    if config.train_examples is not None:
+                        # Only added when set, so existing full-split runs keep resuming.
+                        run_config["train_examples"] = config.train_examples
+                        run_config["train_sampling"] = config.train_sampling
+                    store.save_config(run_config)
                     result = run_experiment(
                         bundle,
                         solver=solver,
@@ -166,6 +169,8 @@ def run_configured(
                             validation_fraction=fraction,
                             epochs=config.epochs,
                             candidate_count=config.candidate_count,
+                            train_examples=config.train_examples,
+                            train_sampling=config.train_sampling,
                         ),
                         code_grader=code_grader,
                     )
@@ -219,7 +224,12 @@ def estimate_configured(
             for fraction in fractions:
                 val_size = len(validation_subset(bundle.validation, fraction, seed))
                 baseline_calls = val_size + len(bundle.test)
-                epoch_minimum = len(bundle.train) + config.candidate_count * val_size
+                train_size = (
+                    len(bundle.train)
+                    if config.train_examples is None
+                    else min(config.train_examples, len(bundle.train))
+                )
+                epoch_minimum = train_size + config.candidate_count * val_size
                 for model in models:
                     runs.append(
                         {
@@ -227,7 +237,8 @@ def estimate_configured(
                             "dataset": dataset_config.name,
                             "seed": seed,
                             "validation_fraction": fraction,
-                            "train_size": len(bundle.train),
+                            "train_size": train_size,
+                            "train_pool_size": len(bundle.train),
                             "validation_size": val_size,
                             "test_size": len(bundle.test),
                             "solver_calls_minimum": baseline_calls + config.epochs * epoch_minimum,

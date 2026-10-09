@@ -34,12 +34,18 @@ class RunSpec:
     validation_fraction: float
     epochs: int = 10
     candidate_count: int = 4
+    train_examples: int | None = None
+    train_sampling: str = "fixed"
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.candidate_count < 1:
             raise ValueError("epochs and candidate_count must be positive")
         if not 0 < self.validation_fraction <= 1:
             raise ValueError("validation_fraction must be in (0, 1]")
+        if self.train_examples is not None and self.train_examples < 1:
+            raise ValueError("train_examples must be positive")
+        if self.train_sampling not in {"fixed", "per_epoch"}:
+            raise ValueError("train_sampling must be 'fixed' or 'per_epoch'")
 
 
 def validation_subset(examples: Sequence[Example], fraction: float, seed: int) -> tuple[Example, ...]:
@@ -52,6 +58,33 @@ def validation_subset(examples: Sequence[Example], fraction: float, seed: int) -
     ordered = sorted(examples, key=lambda example: example.id)
     Random(seed).shuffle(ordered)
     return tuple(ordered[: max(1, math.ceil(len(ordered) * fraction))])
+
+
+def training_subset(
+    examples: Sequence[Example],
+    size: int | None,
+    *,
+    seed: int,
+    epoch: int,
+    mode: str = "fixed",
+) -> tuple[Example, ...]:
+    """Return the training examples used in one epoch.
+
+    ``size=None`` (or a size covering the whole split) keeps every example in
+    its original order. Otherwise a seeded sample is drawn from the split
+    sorted by ID: ``fixed`` reuses one sample for every epoch, ``per_epoch``
+    draws a new one each epoch. Retries of an epoch get the same sample.
+    """
+
+    if size is None or size >= len(examples):
+        return tuple(examples)
+    if size < 1:
+        raise ValueError("training subset size must be positive")
+    if mode not in {"fixed", "per_epoch"}:
+        raise ValueError("mode must be 'fixed' or 'per_epoch'")
+    ordered = sorted(examples, key=lambda example: example.id)
+    key = f"train-sample:{seed}" if mode == "fixed" else f"train-sample:{seed}:epoch:{epoch}"
+    return tuple(Random(key).sample(ordered, size))
 
 
 def _ids_hash(examples: Sequence[Example]) -> str:
@@ -167,6 +200,13 @@ def run_experiment(
         "candidate_count": spec.candidate_count,
         "starting_skill": "empty",
     }
+    if spec.train_examples is not None:
+        # Recorded only when sampling is on, so existing full-split runs resume unchanged.
+        manifest["train_sampling"] = {
+            "examples_per_epoch": min(spec.train_examples, len(bundle.train)),
+            "mode": spec.train_sampling,
+            "pool_size": len(bundle.train),
+        }
     store.save_manifest(manifest)
     history = store.load_history()
     if not history:
@@ -281,10 +321,13 @@ def run_experiment(
         pre_skill_attempt = current_skill_attempt
         pre_val_accuracy = val_accuracy
         pre_test_accuracy = test_accuracy
-        train_accuracy, train_records = _evaluate(
-            bundle.train, solver=solver, skill=current_skill, code_grader=code_grader
+        epoch_train = training_subset(
+            bundle.train, spec.train_examples, seed=spec.seed, epoch=epoch, mode=spec.train_sampling
         )
-        train_records = _training_feedback_records(bundle.train, train_records)
+        train_accuracy, train_records = _evaluate(
+            epoch_train, solver=solver, skill=current_skill, code_grader=code_grader
+        )
+        train_records = _training_feedback_records(epoch_train, train_records)
         store.save_predictions("train", epoch, train_records, attempt=attempt)
         candidates = _candidate_texts(
             proposer.propose(current_skill, train_records, spec.candidate_count, bundle.name),
@@ -355,6 +398,9 @@ def run_experiment(
             "far_denominator": far_denominator,
             "far_rate": far_numerator / far_denominator if far_denominator else None,
         }
+        if spec.train_examples is not None:
+            event["train_size"] = len(epoch_train)
+            event["train_ids_sha256"] = _ids_hash(epoch_train)
         store.append_event(event)
 
     return {
