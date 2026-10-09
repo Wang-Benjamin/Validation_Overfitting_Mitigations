@@ -43,6 +43,14 @@ _SUMMARY_COMPRESSION_REQUEST = (
 )
 _MAX_SUMMARY_COMPRESSIONS = 2
 
+# Small models tend to copy an earlier candidate shown in the prompt verbatim.
+# After such a duplicate, the earlier candidates are hidden and replaced by this note.
+_DUPLICATE_RETRY_NOTE = (
+    "[Your previous attempt repeated an earlier candidate word for word. The "
+    "earlier candidates are hidden from this attempt. Write a new skill document "
+    "that takes a clearly different approach: different emphasis, structure, or methods.]"
+)
+
 _PROPOSAL_INSTRUCTIONS = (
     "Write one complete replacement skill document for future tasks in this "
     "domain. Use only the current skill and summarized TRAINING feedback. "
@@ -300,6 +308,7 @@ def _run_proposal(
     chunks = _feedback_chunks(records, max_chunk_chars)
     memory = ""
     for chunk_number, chunk in enumerate(chunks, start=1):
+        previous_memory = memory
         result = call(
             summarizer,
             domain=domain,
@@ -311,7 +320,10 @@ def _run_proposal(
             max_summary_chars=max_summary_chars,
         )
         memory = _read_output(result, "updated_summary")
-        progress(f"summary chunk {chunk_number}/{len(chunks)}: memory {len(memory)} characters")
+        progress(
+            f"summary chunk {chunk_number}/{len(chunks)}: memory {len(memory)} characters"
+            + (" (unchanged)" if memory == previous_memory else "")
+        )
         # An over-long memory is first sent back to the summarizer to be
         # shortened; only a memory that stays too long is an error.
         for _ in range(_MAX_SUMMARY_COMPRESSIONS):
@@ -356,13 +368,19 @@ def _run_proposal(
                 candidate_number=candidate_number,
                 candidate_count=count,
                 candidate_attempt=attempt,
-                previous_candidates="\n\n---\n\n".join(candidates),
+                previous_candidates=(
+                    "\n\n---\n\n".join(candidates) if attempt == 1 else _DUPLICATE_RETRY_NOTE
+                ),
             )
             candidate = _read_output(result, "skill_document")
             if candidate not in seen:
                 candidates.append(candidate)
                 seen.add(candidate)
                 break
+            progress(
+                f"candidate {candidate_number}: attempt {attempt} repeated an earlier "
+                "candidate; retrying without showing the earlier candidates"
+            )
         else:
             raise ValueError(
                 f"model did not produce distinct skill candidate {candidate_number} "

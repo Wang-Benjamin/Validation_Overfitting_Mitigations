@@ -237,6 +237,28 @@ class ProposerTests(unittest.TestCase):
         self.assertEqual(result, ["skill-1", "skill-2"])
         self.assertEqual(attempts, [(1, 1), (2, 1), (2, 2)])
 
+    def test_duplicate_retry_hides_earlier_candidates(self) -> None:
+        calls: list[dict] = []
+
+        def propose(**kwargs: object) -> dict[str, str]:
+            calls.append(kwargs)
+            number = int(kwargs["candidate_number"])
+            # A copying model repeats whatever earlier candidate it is shown.
+            shown = str(kwargs["previous_candidates"])
+            if shown.startswith("skill-"):
+                return {"skill_document": shown.split("\n\n---\n\n")[0]}
+            return {"skill_document": f"skill-{number}-attempt-{kwargs['candidate_attempt']}"}
+
+        proposer = SkillProposer(
+            summary_predictor=lambda **kw: {"updated_summary": "patterns"},
+            proposal_predictor=propose,
+        )
+        result = proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 2, "math")
+        self.assertEqual(result, ["skill-1-attempt-1", "skill-2-attempt-2"])
+        self.assertEqual(calls[1]["previous_candidates"], "skill-1-attempt-1")
+        self.assertIn("earlier candidates are hidden", calls[2]["previous_candidates"])
+        self.assertNotIn("skill-1-attempt-1", calls[2]["previous_candidates"])
+
     def test_live_proposer_is_composed_dspy_module(self) -> None:
         summary_calls: list[dict] = []
         candidate_calls: list[dict] = []
