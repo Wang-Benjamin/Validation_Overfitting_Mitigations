@@ -1,0 +1,211 @@
+# Running the experiments on the JupyterHub GPU server
+
+This folder contains the full procedure for running the experiments on the university JupyterHub GPU server. The server **resets in under 24 hours and wipes everything**, so every script assumes a brand-new machine. Each one can be run from scratch and is safe to run again.
+
+| File | Purpose |
+|---|---|
+| `01_setup.sh` | Installs the environment (vLLM 0.11.0 and the experiment code), then runs the tests |
+| `02_start_vllm.sh` | Starts Qwen3-4B with thinking disabled, waits until it is ready, and checks that thinking really is off |
+| `03_run.sh` | Starts or resumes one experiment in the background (16 concurrent requests by default) |
+| `04_status.sh` | Shows whether vLLM and the experiment are running, plus the accuracy of every epoch so far |
+| `05_backup.sh` | Packs the results folder into `backups/` for download |
+| `06_restore.sh` | Puts a backup back after a reset so the experiment can resume |
+| `common.sh` | Settings shared by the scripts (model, versions, port, …) |
+
+Run every script from the **repository root**, e.g. `bash server_pipeline/01_setup.sh`.
+
+---
+
+## 1. The server
+
+| Item | Details | Consequence |
+|---|---|---|
+| GPU | MIG slice `1g.18gb` of an NVIDIA H200 NVL: 16 GB memory, 16 SMs (about 1/8 of the card) | Fits a ~8 GB model such as Qwen3-4B. Llama 3 8B in full precision does not fit |
+| Driver | Supports up to CUDA 12.8 | The latest vLLM (needs CUDA 13) does not work; use `vllm==0.11.0` |
+| Resets | Everything is wiped in under 24 hours | Reinstall and re-download the model every time; results must be backed up off the server |
+
+How the pieces fit:
+
+```
+experiment code (conda base env)
+   │  OpenAI-style HTTP requests to localhost:8000 with key "local"
+   ▼
+vLLM (conda vllm128 env) ── runs Qwen/Qwen3-4B on the GPU
+```
+
+The experiment code does not load the model itself; it only sends requests. Start vLLM first, then the experiment.
+
+---
+
+## 2. After every server reset
+
+```bash
+# 0. Get the code (the home folder is empty after a reset)
+git clone https://github.com/Wang-Benjamin/Validation_Overfitting_Mitigations.git
+cd Validation_Overfitting_Mitigations
+
+# 1. Install the environment: ~10–15 minutes the first time (vLLM is several GB)
+bash server_pipeline/01_setup.sh
+
+# 2. Start the model: ~3–5 minutes, including an ~8 GB download the first time
+bash server_pipeline/02_start_vllm.sh
+
+# 3. (Optional) restore earlier results so the experiment resumes.
+#    Drag the backup from your computer into the repo folder in VS Code, then:
+bash server_pipeline/06_restore.sh runs_train1000_XXXXXXXX_XXXXZ.tgz
+
+# 4. Start the experiment (MATH, seed 0, full validation set)
+bash server_pipeline/03_run.sh math 0 1.0
+
+# 5. Check progress at any time
+bash server_pipeline/04_status.sh
+
+# 6. Back up every one or two epochs, then right-click the file in backups/ and download it
+bash server_pipeline/05_backup.sh
+```
+
+- **`git clone` asks you to log in**: the repo is private. Sign in with your GitHub account, using a personal access token as the password.
+- **Running Qwen does not need a Hugging Face login**; the model downloads directly. To switch to Llama later, request access on Hugging Face first, then run `hf auth login`.
+- **Use two terminal windows**: one to start and watch vLLM, one for the experiment. The scripts run both in the background, so leaving a log view (`Ctrl+C`) does not stop them.
+- **Keep the JupyterHub browser tab open**: an idle server may be shut down early.
+
+---
+
+## 3. Current experiment settings (`configs/experiment.yaml`)
+
+```yaml
+  - name: qwen
+    model: openai/Qwen/Qwen3-4B          # must match the model name vLLM serves exactly
+    api_base: http://localhost:8000/v1   # the local vLLM server
+    api_base_env: QWEN_API_BASE          # this env var wins over api_base; 03_run.sh pins it to the local server
+
+epochs: 20
+validation_fractions: [0.25, 0.5, 0.75, 1.0]
+output_dir: runs_train1000
+max_feedback_chars: 24000
+train_examples: 1000        # 1,000 training problems per epoch
+train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample every epoch)
+```
+
+**Notes:**
+- **Qwen runs with thinking disabled.** This is plain `Qwen/Qwen3-4B` with thinking turned off by the `qwen3_no_think.jinja` template. The group config originally named `Qwen3-4B-Thinking-2507`; results from the two are not comparable.
+- **Training-set sampling.** MATH ships 7,500 training problems. Deduplication leaves 7,498 (one problem also appears in the test set, one is repeated within training). Of these, 1,125 become the validation set and the remaining 6,373 are the training set. Each epoch draws 1,000 of those 6,373 at random, seeded by the seed and the epoch number, so the sample is reproducible. The validation set (1,125) and test set (the official 5,000) never change.
+- **These settings are recorded** in each run's `config.json` and `manifest.json` and cannot change mid-run. After changing `epochs`, `train_examples` or `max_feedback_chars`, use a new `output_dir`; otherwise the program stops with `Existing artifact differs`.
+- The config also lists `bigcodebench`, which needs Docker and cannot run on this server. Always name the dataset when running (`03_run.sh math ...`).
+
+**Results so far** (Qwen3-4B, MATH, seed 0, validation fraction 1.0, no skill):
+
+| Baseline | Accuracy |
+|---|---|
+| Validation (1,125 problems) | 64.5% |
+| Test (5,000 problems) | 63.9% |
+
+---
+
+## 4. Timing (on this 1g.18gb slice)
+
+| Setting | Speed |
+|---|---|
+| `VO_NUM_THREADS=1` | ~56 tokens/s, one problem every 9–10 seconds |
+| `VO_NUM_THREADS=16` (default) | ~700 tokens/s, ~150 problems per minute |
+
+| Stage | Approximate time (1,000 training problems per epoch) |
+|---|---|
+| Baseline (validation + test, ~6,100 problems; runs once) | ~45 minutes |
+| Solve 1,000 training problems | ~7 minutes |
+| Summarize training feedback (~95 chunks, **strictly one after another**) | ~30–50 minutes (estimate) |
+| Write 4 candidate skills | a few minutes |
+| Score the 4 candidates on the validation set | ~30 minutes |
+| Re-run the test set when a new skill is accepted | ~33 minutes |
+| **Total per epoch** | **~1.2–2 hours; ~25–40 hours for 20 epochs** |
+
+Each feedback-summary step needs the previous step's result, so it cannot run in parallel and `VO_NUM_THREADS` does not speed it up. During this stage the vLLM log shows `Running: 1 reqs`; that is expected.
+
+---
+
+## 5. Saving results and resuming
+
+Each run's results are in `runs_train1000/<dataset>/<model>/seed_<seed>_val_<fraction>/`:
+
+| File | Contents |
+|---|---|
+| `baseline.json` | Validation and test accuracy with no skill |
+| `history.jsonl` | One record per epoch and per candidate skill |
+| `predictions/` | Every answer and whether it was correct |
+| `candidates/`, `skills/` | Every candidate skill, and the accepted skills |
+| `plots/` | Figures, updated after each epoch |
+| `config.json`, `manifest.json` | The run's settings, the dataset revision, and which problems are in each split |
+
+**Resuming:** results are saved after every completed epoch. Running the same `03_run.sh` command again continues from the last completed epoch; an unfinished epoch starts over.
+
+**Back up before the server resets:** run `05_backup.sh` and download the file. After a reset, put it back with `06_restore.sh` before starting the experiment.
+
+### What belongs in git
+
+| Commit | Do not commit |
+|---|---|
+| Code, `configs/`, `qwen3_no_think.jinja`, `server_pipeline/` | `vllm.log`, `run*.log`: they grow and change on every run |
+| | `*.tgz` backups: binary files, and git keeps every version forever |
+| | `predictions/` under `runs*/`: ~10–20 MB more per epoch |
+
+The repo currently contains committed copies of `vllm.log`, `run.log`, `runs_backup_20261009_0410.tgz` and `runs_train1000/`. Agree with the team, then remove them from git and add them to `.gitignore`. The files stay on disk:
+
+```bash
+git rm --cached vllm.log run.log runs_backup_*.tgz
+```
+
+To keep results in git, commit only the summaries (`baseline.json`, `history.jsonl`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
+
+**While an experiment is running, do not switch branches on the server (`git checkout`) and do not use `git add .`.** Switching branches replaces code files that are in use; `git add .` stages every log and result.
+
+---
+
+## 6. Environment variables
+
+| Variable | Set by | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY=local` | `03_run.sh` | The qwen entry has no `api_key_env`, so the client uses this variable as the key. It must match `vllm serve --api-key local` |
+| `QWEN_API_BASE=http://localhost:8000/v1` | `03_run.sh` | Wins over the config's `api_base`. Pinned to the local server so a leftover placeholder address cannot override it |
+| `VO_NUM_THREADS=16` | `03_run.sh` (can override) | Number of requests sent to vLLM at once. While KV cache usage is low, try 24 or 32 |
+| `MAX_MODEL_LEN=32768` | `02_start_vllm.sh` (can override) | vLLM's maximum request length. Use 24576 if 32768 does not fit in GPU memory |
+| `CONFIG`, `MODEL_NAME` | all scripts (can override) | Default to `configs/experiment.yaml` and `qwen` |
+
+Example: `VO_NUM_THREADS=32 bash server_pipeline/03_run.sh math 0 1.0`
+
+---
+
+## 7. Reading the logs
+
+- **`Average Metric: N / N (100.0%)` in `run.log` is not the accuracy.** The DSPy step only collects answers; grading happens afterwards on the main thread, because math-verify only works there. For real accuracy, use `04_status.sh` or `baseline.json`.
+- **`LM response was truncated`** means an answer exceeded 4,096 tokens and was cut off; it is usually graded wrong. An occasional one is normal. If it exceeds 1–2% of answers, consider raising `max_tokens`.
+- **The vLLM log scrolls constantly.** It prints one `POST /v1/chat/completions ... 200 OK` line per problem and a throughput line every 10 seconds. That is normal.
+
+---
+
+## 8. Problems encountered and their fixes
+
+| Error or symptom | Cause | Fix |
+|---|---|---|
+| `fatal: detected dubious ownership in repository` | The repo folder's owner differs from the current user | `01_setup.sh` adds it to git's `safe.directory` |
+| `nvidia-smi: command not found` | The server was started without a GPU | In JupyterHub, stop the server and start it again with a GPU option |
+| `CondaError: Run 'conda init' before 'conda activate'` | conda is not set up in this shell yet | `conda init bash && source ~/.bashrc` (`01_setup.sh` does this) |
+| `The NVIDIA driver on your system is too old (found version 12080)` | The PyTorch bundled with the latest vLLM needs CUDA 13 | Use `vllm==0.11.0` (PyTorch 2.8 + CUDA 12.8) |
+| `unrecognized arguments: --default-chat-template-kwargs` | vLLM 0.11.0 does not have this option | Disable thinking with `--chat-template qwen3_no_think.jinja` |
+| `Qwen2Tokenizer has no attribute all_special_tokens_extended` | transformers 5.x is incompatible with vLLM 0.11.0 | `pip install "transformers>=4.56,<5"` |
+| `validation-overfitting: No such file or directory` | The experiment code is not installed after a reset | In the base env, run `pip install -e '.[test]'` |
+| `empty credential` / `no API key found for provider 'openai-chat'` | The client cannot find an API key | `export OPENAI_API_KEY=local` |
+| Requests go to `your-endpoint.example` or `api.openai.com` | A placeholder address was exported earlier, and env vars win over the config | `03_run.sh` pins `QWEN_API_BASE`; when running by hand, `unset QWEN_API_BASE` first |
+| 404 / model does not exist | The model name in the config differs from the name vLLM serves | Check the real name with `curl localhost:8000/v1/models -H "Authorization: Bearer local"` |
+| `Math-Verify 'parse' function doesn't support threaded environment` | math-verify's timeout only works on the main thread | Fixed: in `dspy_evaluation.py`, worker threads only collect answers and grading runs on the main thread |
+| `task text appears in both train and validation` | The MATH training set contains duplicate problems | Fixed: `data.py` deduplicates before splitting |
+| `Existing artifact differs` | Resuming an old run with changed settings | Use a new `output_dir` |
+| A `Terminated` message appears long after the fact | bash reports a stopped background job only when it next shows a prompt | Check the real state with `04_status.sh` or `ps` |
+
+---
+
+## 9. Steps from the first attempt that can be skipped
+
+- `pip install torch torchvision --index-url .../cu118`: the experiment code does not use PyTorch, and vLLM has its own environment.
+- `pip install vllm` (latest version): it needs CUDA 13, which this server does not support.
+- Placeholder variables such as `export LLAMA_API_BASE=...` or `export LOCAL_KEY=...`: not needed for Qwen.
+- Hand-editing `dspy_evaluation.py` or hand-generating the template: both are already in the repo.
