@@ -11,7 +11,8 @@ models:
     api_base_env: DEEPSEEK_API_BASE
     # api_key_env: DEEPSEEK_API_KEY
   - name: qwen
-    model: openai/Qwen3-4B-Thinking-2507
+    model: openai/Qwen/Qwen3-4B
+    api_base: http://localhost:8000/v1
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
 
