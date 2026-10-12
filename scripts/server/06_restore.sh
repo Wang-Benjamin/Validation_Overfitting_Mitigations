@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Put a backup made by 05_backup.sh back into the repo so 03_run.sh resumes from it.
-# Usage: bash server_pipeline/06_restore.sh backups/runs_train1000_20261009_0600Z.tgz
-#        FORCE=1 bash server_pipeline/06_restore.sh <file>   # overwrite an existing folder
+# Usage: bash scripts/server/06_restore.sh backups/runs_train1000_20261009_0600Z.tgz
+#        FORCE=1 bash scripts/server/06_restore.sh <file>   # overwrite an existing folder
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"

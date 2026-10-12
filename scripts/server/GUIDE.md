@@ -12,7 +12,7 @@ This folder contains the full procedure for running the experiments on the unive
 | `06_restore.sh` | Puts a backup back after a reset so the experiment can resume |
 | `common.sh` | Settings shared by the scripts (model, versions, port, …) |
 
-Run every script from the **repository root**, e.g. `bash server_pipeline/01_setup.sh`.
+Run every script from the **repository root**, e.g. `bash scripts/server/01_setup.sh`.
 
 ---
 
@@ -45,23 +45,23 @@ git clone https://github.com/Wang-Benjamin/Validation_Overfitting_Mitigations.gi
 cd Validation_Overfitting_Mitigations
 
 # 1. Install the environment: ~10–15 minutes the first time (vLLM is several GB)
-bash server_pipeline/01_setup.sh
+bash scripts/server/01_setup.sh
 
 # 2. Start the model: ~3–5 minutes, including an ~8 GB download the first time
-bash server_pipeline/02_start_vllm.sh
+bash scripts/server/02_start_vllm.sh
 
 # 3. (Optional) restore earlier results so the experiment resumes.
 #    Drag the backup from your computer into the repo folder in VS Code, then:
-bash server_pipeline/06_restore.sh runs_train1000_XXXXXXXX_XXXXZ.tgz
+bash scripts/server/06_restore.sh runs_train1000_XXXXXXXX_XXXXZ.tgz
 
 # 4. Start the experiment (HARP, seed 0, full validation set)
-bash server_pipeline/03_run.sh harp 0 1.0
+bash scripts/server/03_run.sh harp 0 1.0
 
 # 5. Check progress at any time
-bash server_pipeline/04_status.sh
+bash scripts/server/04_status.sh
 
 # 6. Back up every one or two epochs, then right-click the file in backups/ and download it
-bash server_pipeline/05_backup.sh
+bash scripts/server/05_backup.sh
 ```
 
 - **`git clone` asks you to log in**: the repo is private. Sign in with your GitHub account, using a personal access token as the password.
@@ -88,7 +88,7 @@ train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample e
 ```
 
 **Notes:**
-- **Qwen runs with thinking disabled.** This is plain `Qwen/Qwen3-4B` with thinking turned off by the `qwen3_no_think.jinja` template. The group config originally named `Qwen3-4B-Thinking-2507`; results from the two are not comparable.
+- **Qwen runs with thinking disabled.** This is plain `Qwen/Qwen3-4B` with thinking turned off by the `configs/templates/qwen3_no_think.jinja` template. The group config originally named `Qwen3-4B-Thinking-2507`; results from the two are not comparable.
 - **Training-set sampling.** MATH ships 7,500 training problems. Deduplication leaves 7,498 (one problem also appears in the test set, one is repeated within training). Of these, 1,125 become the validation set and the remaining 6,373 are the training set. Each epoch draws 1,000 of those 6,373 at random, seeded by the seed and the epoch number, so the sample is reproducible. The validation set (1,125) and test set (the official 5,000) never change.
 - **These settings are recorded** in each run's `config.json` and `manifest.json` and cannot change mid-run. After changing `epochs`, `train_examples` or `max_feedback_chars`, use a new `output_dir`; otherwise the program stops with `Existing artifact differs`.
 
@@ -143,15 +143,11 @@ Each run's results are in `runs_train1000/<dataset>/<model>/seed_<seed>_val_<fra
 
 | Commit | Do not commit |
 |---|---|
-| Code, `configs/`, `qwen3_no_think.jinja`, `server_pipeline/` | `vllm.log`, `run*.log`: they grow and change on every run |
+| Code, `configs/` (including `configs/templates/`), `scripts/` | `logs/` (`vllm.log`, `run_*.log`): they grow and change on every run |
 | | `*.tgz` backups: binary files, and git keeps every version forever |
 | | `predictions/` under `runs*/`: ~10–20 MB more per epoch |
 
-The repo currently contains committed copies of `vllm.log`, `run.log`, `runs_backup_20261009_0410.tgz` and `runs_train1000/`. Agree with the team, then remove them from git and add them to `.gitignore`. The files stay on disk:
-
-```bash
-git rm --cached vllm.log run.log runs_backup_*.tgz
-```
+`.gitignore` excludes `logs/` and new `*.tgz` backups. The archived MATH pilot (`runs_train1000/` and `runs_backup_20261009_0410.tgz`) is still committed; agree with the team before removing it from git (`git rm -r --cached runs_train1000 runs_backup_20261009_0410.tgz`; the files stay on disk).
 
 To keep results in git, commit only the summaries (`baseline.json`, `history.jsonl`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
 
@@ -169,13 +165,13 @@ To keep results in git, commit only the summaries (`baseline.json`, `history.jso
 | `MAX_MODEL_LEN=32768` | `02_start_vllm.sh` (can override) | vLLM's maximum request length. Use 24576 if 32768 does not fit in GPU memory |
 | `CONFIG`, `MODEL_NAME` | all scripts (can override) | Default to `configs/experiment.yaml` and `qwen` |
 
-Example: `VO_NUM_THREADS=32 bash server_pipeline/03_run.sh harp 0 1.0`
+Example: `VO_NUM_THREADS=32 bash scripts/server/03_run.sh harp 0 1.0`
 
 ---
 
 ## 7. Reading the logs
 
-- **`Average Metric: N / N (100.0%)` in `run.log` is not the accuracy.** The DSPy step only collects answers; grading happens afterwards on the main thread, because math-verify only works there. For real accuracy, use `04_status.sh` or `baseline.json`.
+- **`Average Metric: N / N (100.0%)` in the run log (`logs/run_*.log`) is not the accuracy.** The DSPy step only collects answers; grading happens afterwards on the main thread, because math-verify only works there. For real accuracy, use `04_status.sh` or `baseline.json`.
 - **`LM response was truncated`** means an answer exceeded 4,096 tokens and was cut off; it is usually graded wrong. An occasional one is normal. If it exceeds 1–2% of answers, consider raising `max_tokens`.
 - **The vLLM log scrolls constantly.** It prints one `POST /v1/chat/completions ... 200 OK` line per problem and a throughput line every 10 seconds. That is normal.
 
@@ -189,7 +185,7 @@ Example: `VO_NUM_THREADS=32 bash server_pipeline/03_run.sh harp 0 1.0`
 | `nvidia-smi: command not found` | The server was started without a GPU | In JupyterHub, stop the server and start it again with a GPU option |
 | `CondaError: Run 'conda init' before 'conda activate'` | conda is not set up in this shell yet | `conda init bash && source ~/.bashrc` (`01_setup.sh` does this) |
 | `The NVIDIA driver on your system is too old (found version 12080)` | The PyTorch bundled with the latest vLLM needs CUDA 13 | Use `vllm==0.11.0` (PyTorch 2.8 + CUDA 12.8) |
-| `unrecognized arguments: --default-chat-template-kwargs` | vLLM 0.11.0 does not have this option | Disable thinking with `--chat-template qwen3_no_think.jinja` |
+| `unrecognized arguments: --default-chat-template-kwargs` | vLLM 0.11.0 does not have this option | Disable thinking with `--chat-template configs/templates/qwen3_no_think.jinja` |
 | `Qwen2Tokenizer has no attribute all_special_tokens_extended` | transformers 5.x is incompatible with vLLM 0.11.0 | `pip install "transformers>=4.56,<5"` |
 | `validation-overfitting: No such file or directory` | The experiment code is not installed after a reset | In the base env, run `pip install -e '.[test]'` |
 | `empty credential` / `no API key found for provider 'openai-chat'` | The client cannot find an API key | `export OPENAI_API_KEY=local` |

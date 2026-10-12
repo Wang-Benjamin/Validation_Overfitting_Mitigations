@@ -1,5 +1,5 @@
-# Shared settings for the server_pipeline scripts. Sourced, not executed.
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Shared settings for the scripts/server scripts. Sourced, not executed.
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${CONFIG:-configs/experiment.yaml}"
 MODEL_NAME="${MODEL_NAME:-qwen}"          # the `name:` of the model entry in $CONFIG
 VLLM_ENV=vllm128
@@ -9,7 +9,8 @@ QWEN_REVISION=1cfa9a7208912126459214e8b04321603b3df60c
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-32768}"   # long enough for feedback-summary prompts
 API_KEY=local                             # password shared by `vllm serve --api-key` and the client
 PORT=8000
-TEMPLATE="$REPO/qwen3_no_think.jinja"
+TEMPLATE="$REPO/configs/templates/qwen3_no_think.jinja"
+LOG_DIR="$REPO/logs"                      # vLLM and experiment logs (ignored by git)
 
 load_conda() {
   local base

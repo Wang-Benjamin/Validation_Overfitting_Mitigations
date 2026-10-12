@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run (or resume) one experiment in the background against the local vLLM server.
-# Usage: bash server_pipeline/03_run.sh [dataset] [seed] [validation_fraction]
-#   e.g. bash server_pipeline/03_run.sh harp 0 1.0
+# Usage: bash scripts/server/03_run.sh [dataset] [seed] [validation_fraction]
+#   e.g. bash scripts/server/03_run.sh harp 0 1.0
 # Env: VO_NUM_THREADS (default 16) model calls in flight; CONFIG (default configs/experiment.yaml).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
@@ -18,7 +18,7 @@ export OPENAI_API_KEY="$API_KEY"
 export QWEN_API_BASE="http://localhost:$PORT/v1"
 
 if ! vllm_ready; then
-  echo "vLLM is not answering on port $PORT. Run server_pipeline/02_start_vllm.sh first." >&2
+  echo "vLLM is not answering on port $PORT. Run scripts/server/02_start_vllm.sh first." >&2
   exit 1
 fi
 if pgrep -f "validation-overfitting run" >/dev/null; then
@@ -29,9 +29,10 @@ fi
 
 load_conda
 conda activate base
-LOG="run_${DATASET}_seed${SEED}_val${FRACTION}.log"
+mkdir -p "$LOG_DIR"
+LOG="$LOG_DIR/run_${DATASET}_seed${SEED}_val${FRACTION}.log"
 nohup validation-overfitting run --config "$CONFIG" --model "$MODEL_NAME" \
   --dataset "$DATASET" --seed "$SEED" --validation-fraction "$FRACTION" > "$LOG" 2>&1 &
 echo "Started (pid $!) with VO_NUM_THREADS=$VO_NUM_THREADS, config $CONFIG."
-echo "Log: $REPO/$LOG"
-echo "Progress: bash server_pipeline/04_status.sh"
+echo "Log: $LOG"
+echo "Progress: bash scripts/server/04_status.sh"

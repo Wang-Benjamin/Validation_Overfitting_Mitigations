@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install everything on a freshly reset JupyterHub GPU server. Safe to rerun.
-# Usage: bash server_pipeline/01_setup.sh
+# Usage: bash scripts/server/01_setup.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
@@ -62,4 +62,4 @@ echo "== 6/6 tests =="
 env -u VO_NUM_THREADS python -m pytest -q
 
 echo
-echo "Setup done. Next: bash server_pipeline/02_start_vllm.sh"
+echo "Setup done. Next: bash scripts/server/02_start_vllm.sh"

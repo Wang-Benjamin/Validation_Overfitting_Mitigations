@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pack the experiment output folder into backups/<name>_<UTC time>.tgz for download.
-# Usage: bash server_pipeline/05_backup.sh
+# Usage: bash scripts/server/05_backup.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"

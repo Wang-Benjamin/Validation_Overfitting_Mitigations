@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Show whether vLLM and the experiment are running, and every run's accuracies so far.
-# Usage: bash server_pipeline/04_status.sh
+# Usage: bash scripts/server/04_status.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
@@ -8,9 +8,9 @@ cd "$REPO"
 echo "== processes =="
 if vllm_ready; then echo "vLLM: running"; else echo "vLLM: NOT running"; fi
 pgrep -af "validation-overfitting run" || echo "experiment: not running"
-if [ -f vllm.log ]; then
-  echo "model requests answered since vLLM start: $(grep -c 'POST /v1/chat/completions' vllm.log)"
-  grep "throughput" vllm.log | tail -1
+if [ -f "$LOG_DIR/vllm.log" ]; then
+  echo "model requests answered since vLLM start: $(grep -c 'POST /v1/chat/completions' "$LOG_DIR/vllm.log")"
+  grep "throughput" "$LOG_DIR/vllm.log" | tail -1
 fi
 
 for history in $(find runs* -path "*$MODEL_NAME*" -name history.jsonl 2>/dev/null | sort); do
@@ -40,7 +40,7 @@ for line in (run / "history.jsonl").read_text().splitlines():
 PY
 done
 
-latest="$(ls -t run_*.log run.log 2>/dev/null | head -1)"
+latest="$(ls -t "$LOG_DIR"/run*.log 2>/dev/null | head -1)"
 if [ -n "$latest" ]; then
   echo
   echo "== $latest =="

@@ -7,3 +7,12 @@ __pycache__/
 build/
 dist/
 runs/
+
+# Logs and local outputs (results/summary/ stays tracked)
+logs/*
+!logs/.gitkeep
+results/*
+!results/summary/
+pilots/
+runs_smoke/
+*.tgz
