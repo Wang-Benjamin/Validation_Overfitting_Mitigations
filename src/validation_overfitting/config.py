@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("math", "bigcodebench", "mmlu_pro")
+DATASET_NAMES = ("harp", "bigcodebench", "mmlu_pro")
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 
 
@@ -64,7 +64,12 @@ class DatasetConfig:
     name: str
     revision: str | None = None
     bigcode_version: str = "v0.1.4"
-    math_validation_fraction: float = 0.15
+    # HARP only: pinned source (defaults to the built-in pin) and split settings.
+    source_url: str | None = None
+    sha256: str | None = None
+    split: str | None = None
+    stratify_by: tuple[str, ...] | None = None
+    split_seed: int = 0
     code_grader_image: str | None = None
     code_grader_timeout_seconds: int = 7200
     code_grader_parallel: int = 4
@@ -74,10 +79,33 @@ class DatasetConfig:
     def __post_init__(self) -> None:
         if self.name not in DATASET_NAMES:
             raise ValueError(f"Unknown dataset name: {self.name}")
-        if not 0 < self.math_validation_fraction < 1:
-            raise ValueError("math_validation_fraction must be in (0, 1)")
+        if self.stratify_by is not None and not isinstance(self.stratify_by, tuple):
+            object.__setattr__(self, "stratify_by", tuple(self.stratify_by))
+        if isinstance(self.split_seed, bool) or not isinstance(self.split_seed, int):
+            raise ValueError("split_seed must be an integer")
+        if self.name == "harp":
+            if self.revision is not None:
+                raise ValueError("HARP is pinned by source_url and sha256, not revision")
+            if (self.source_url is None) != (self.sha256 is None):
+                raise ValueError("HARP needs both source_url and sha256, or neither for the built-in pin")
+            if self.split not in (None, "stratified_70_15_15"):
+                raise ValueError("HARP supports only split: stratified_70_15_15")
+            if self.stratify_by not in (None, ("level", "subject")):
+                raise ValueError("HARP supports only stratify_by: [level, subject]")
+        elif (self.source_url, self.sha256, self.split, self.stratify_by) != (None,) * 4 or self.split_seed != 0:
+            raise ValueError("source_url, sha256, split, stratify_by and split_seed apply only to HARP")
         if min(self.code_grader_timeout_seconds, self.code_grader_parallel, self.code_grader_cpus) < 1:
             raise ValueError("BigCodeBench grader resource limits must be positive")
+
+    def loader_options(self) -> dict[str, Any]:
+        """Keyword options for ``load_dataset_bundle`` besides name, seed and revision."""
+
+        options: dict[str, Any] = {"bigcode_version": self.bigcode_version}
+        if self.name == "harp":
+            options["split_seed"] = self.split_seed
+            if self.source_url is not None:
+                options.update(source_url=self.source_url, sha256=self.sha256)
+        return options
 
 
 @dataclass(frozen=True)

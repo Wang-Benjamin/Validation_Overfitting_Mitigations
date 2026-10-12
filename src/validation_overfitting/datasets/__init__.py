@@ -13,20 +13,19 @@ from typing import Any, Mapping
 
 from .base import Dataset, DatasetBundle, Example
 from .bigcodebench import BigCodeBenchDataset
+from .harp import HarpDataset
 from .hub import _resolve_revision
-from .math import MathDataset
 from .mmlu_pro import MmluProDataset
 from .splits import _assert_disjoint
 
 
 REGISTRY: dict[str, Dataset] = {
-    dataset.name: dataset for dataset in (MathDataset(), BigCodeBenchDataset(), MmluProDataset())
+    dataset.name: dataset for dataset in (HarpDataset(), BigCodeBenchDataset(), MmluProDataset())
 }
 
 # Accepted spellings after lowercasing and removing non-alphanumerics.
 ALIASES = {
-    "math": "math",
-    "hendrycksmath": "math",
+    "harp": "harp",
     "bigcodebench": "bigcodebench",
     "bigcodebenchinstruct": "bigcodebench",
     "mmlupro": "mmlu_pro",
@@ -36,21 +35,20 @@ ALIASES = {
 def load_dataset_bundle(
     name: str,
     seed: int,
-    validation_fraction: float = 0.15,
     revision: str | None = None,
     bigcode_version: str = "v0.1.4",
     rows_by_split: Mapping[str, Any] | None = None,
+    **options: Any,
 ) -> DatasetBundle:
     """Load one dataset and make fixed, disjoint splits.
 
-    ``name`` accepts ``math``, ``bigcodebench``, or ``mmlu_pro`` (with common
-    punctuation variants).  For MATH, validation is taken only from published
-    training data.  The other datasets use seeded 70/15/15 repartitions.
-    ``rows_by_split`` bypasses Hugging Face and accepts its split-shaped rows.
+    ``name`` accepts ``harp``, ``bigcodebench``, or ``mmlu_pro`` (with common
+    punctuation variants). All three use seeded 70/15/15 splits; HARP keeps
+    one test split per ``split_seed``. ``rows_by_split`` bypasses the download
+    and accepts split-shaped rows. Remaining ``options`` go to the dataset's
+    loader (for HARP: ``source_url``, ``sha256``, ``split_seed``).
     """
 
-    if not 0 < validation_fraction < 1:
-        raise ValueError("validation_fraction must be strictly between 0 and 1")
     if not isinstance(seed, int):
         raise TypeError("seed must be an integer")
     normalized = re.sub(r"[^a-z0-9]", "", name.lower())
@@ -59,6 +57,9 @@ def load_dataset_bundle(
     dataset = REGISTRY[ALIASES[normalized]]
     if rows_by_split is not None:
         pinned_revision = revision or "fixture"
+    elif dataset.repo is None:
+        # The dataset pins its own source, e.g. by URL and SHA-256.
+        pinned_revision = revision
     else:
         source_ref = revision or dataset.default_revision
         pinned_revision = _resolve_revision(dataset.repo, source_ref)
@@ -67,8 +68,8 @@ def load_dataset_bundle(
         seed,
         revision=pinned_revision,
         rows_by_split=rows_by_split,
-        validation_fraction=validation_fraction,
         bigcode_version=bigcode_version,
+        **options,
     )
 
     _assert_disjoint(bundle)

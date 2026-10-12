@@ -8,7 +8,7 @@ grader in its module under :mod:`validation_overfitting.datasets`.
 from __future__ import annotations
 
 from .datasets.bigcodebench import DockerBigCodeBenchGrader, strip_code_fence
-from .datasets.math import _grade_math, extract_last_boxed
+from .datasets.harp import extract_last_boxed
 from .datasets.mmlu_pro import _extract_choice, _grade_mmlu
 from .evaluation.grading import grade, grade_many
 from .evaluation.types import CodeGrader, GradeResult, GraderExecutionError
@@ -23,6 +23,5 @@ __all__ = [
     "grade_many",
     "strip_code_fence",
     "_extract_choice",
-    "_grade_math",
     "_grade_mmlu",
 ]

@@ -89,8 +89,8 @@ def run_configured(
     output_root = Path(config.output_dir)
     results: list[dict[str, Any]] = []
     for dataset_config in datasets:
-        if dataset_config.name == "math" and importlib.util.find_spec("math_verify") is None:
-            raise RuntimeError("MATH requires math-verify; install project dependencies before model calls")
+        if dataset_config.name == "harp" and importlib.util.find_spec("math_verify") is None:
+            raise RuntimeError("HARP requires math-verify; install project dependencies before model calls")
         code_grader = (
             DockerBigCodeBenchGrader(
                 dataset_config.code_grader_image,
@@ -108,9 +108,8 @@ def run_configured(
             bundle = load_dataset_bundle(
                 dataset_config.name,
                 seed,
-                validation_fraction=dataset_config.math_validation_fraction,
                 revision=dataset_config.revision,
-                bigcode_version=dataset_config.bigcode_version,
+                **dataset_config.loader_options(),
             )
             for model in models:
                 solver_lm = make_dspy_lm(
@@ -210,9 +209,8 @@ def estimate_configured(
             bundle = load_dataset_bundle(
                 dataset_config.name,
                 seed,
-                validation_fraction=dataset_config.math_validation_fraction,
                 revision=dataset_config.revision,
-                bigcode_version=dataset_config.bigcode_version,
+                **dataset_config.loader_options(),
             )
             for fraction in fractions:
                 val_size = len(validation_subset(bundle.validation, fraction, seed))

@@ -16,7 +16,7 @@ from contextlib import nullcontext
 from typing import Any, Callable, Mapping, Sequence
 
 from .datasets.bigcodebench import INSTRUCTION as _BIGCODE_INSTRUCTION
-from .datasets.math import INSTRUCTION as _MATH_INSTRUCTION
+from .datasets.harp import INSTRUCTION as _HARP_INSTRUCTION
 from .datasets.mmlu_pro import INSTRUCTION as _MMLU_INSTRUCTION
 from .progress import progress
 
@@ -63,13 +63,13 @@ _PROPOSAL_INSTRUCTIONS = (
 )
 
 _DOMAIN_INSTRUCTIONS = {
-    "math": _MATH_INSTRUCTION,
+    "math": _HARP_INSTRUCTION,
     "coding": _BIGCODE_INSTRUCTION,
     "reasoning": _MMLU_INSTRUCTION,
 }
 
 _DOMAIN_ALIASES = {
-    "hendrycks_math": "math",
+    "harp": "math",
     "math": "math",
     "bigcodebench": "coding",
     "bigcodebench_instruct": "coding",

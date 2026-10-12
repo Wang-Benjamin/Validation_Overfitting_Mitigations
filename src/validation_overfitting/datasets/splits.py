@@ -58,6 +58,42 @@ def _stratified_70_15_15(examples: Sequence[Example], seed: int) -> tuple[tuple[
     return tuple(_shuffle(train, seed)), tuple(_shuffle(validation, seed + 1)), tuple(_shuffle(test, seed + 2))
 
 
+def _stratified_fixed_test_70_15_15(
+    examples: Sequence[Example], *, split_seed: int, seed: int
+) -> tuple[tuple[Example, ...], ...]:
+    """Stratified 70/15/15 split whose test set depends only on ``split_seed``.
+
+    Test takes 15% of the examples, spread over categories by largest-remainder
+    quotas, from an order seeded by ``split_seed`` alone. Validation and train
+    then split the remainder the same way, seeded by ``seed``. Every run seed
+    therefore shares one test set while train and validation vary per seed.
+    """
+
+    groups: dict[str, list[Example]] = defaultdict(list)
+    for example in examples:
+        groups[example.category or ""].append(example)
+    total = len(examples)
+    n_test, n_val = round(total * 0.15), round(total * 0.15)
+    if min(total - n_test - n_val, n_val, n_test) <= 0:
+        raise ValueError("dataset needs enough rows for nonempty 70/15/15 splits")
+    by_id = {category: sorted(group, key=lambda example: example.id) for category, group in sorted(groups.items())}
+    test_order = {category: _shuffle(group, _category_seed(split_seed, category)) for category, group in by_id.items()}
+    test_quotas = _proportional_quotas({k: len(v) for k, v in by_id.items()}, n_test)
+    test: list[Example] = []
+    remaining: dict[str, list[Example]] = {}
+    for category, group in test_order.items():
+        test.extend(group[: test_quotas[category]])
+        remaining[category] = sorted(group[test_quotas[category]:], key=lambda example: example.id)
+    run_order = {category: _shuffle(group, _category_seed(seed, category)) for category, group in remaining.items()}
+    val_quotas = _proportional_quotas({k: len(v) for k, v in run_order.items()}, n_val)
+    train: list[Example] = []
+    validation: list[Example] = []
+    for category, group in run_order.items():
+        validation.extend(group[: val_quotas[category]])
+        train.extend(group[val_quotas[category]:])
+    return tuple(_shuffle(train, seed)), tuple(_shuffle(validation, seed + 1)), tuple(_shuffle(test, split_seed + 2))
+
+
 def _proportional_quotas(group_sizes: Mapping[str, int], target: int) -> dict[str, int]:
     total = sum(group_sizes.values())
     if not 0 <= target <= total:

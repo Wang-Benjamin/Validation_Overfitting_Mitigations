@@ -17,7 +17,11 @@ def _question(index: int, domain: str = "mmlu_pro") -> Example:
         id=f"{domain}-{index}",
         domain=domain,
         task=f"question-{index}",
-        grading_payload={"answer": "A", "options_count": 2} if domain == "mmlu_pro" else {"solution": "\\boxed{1}"},
+        grading_payload=(
+            {"answer": "A", "options_count": 2}
+            if domain == "mmlu_pro"
+            else {"format": "expression", "answer": "$1$"}
+        ),
     )
 
 
@@ -103,17 +107,17 @@ class DSPyEvaluationTests(unittest.TestCase):
         self.assertEqual(FakeDSPyEvaluate.options[0]["num_threads"], 1)
         self.assertTrue(all(ex.input_names == ("task",) for ex in FakeDSPyEvaluate.options[0]["devset"]))
 
-    def test_math_also_uses_dspy_path_and_preserves_grader_details(self):
-        examples = [_question(0, "math")]
+    def test_harp_also_uses_dspy_path_and_preserves_grader_details(self):
+        examples = [_question(0, "harp")]
         solver = FakeDSPySolver({"question-0": "\\boxed{1}"})
         with patch(
             "validation_overfitting.dspy_evaluation.grade",
-            return_value=GradeResult(True, {"grader": "fixture-math"}),
+            return_value=GradeResult(True, {"grader": "fixture-harp"}),
         ) as mock_grade:
-            score, records = _evaluate(examples, solver=solver, skill="math skill")
+            score, records = _evaluate(examples, solver=solver, skill="harp skill")
         self.assertEqual(score, 1.0)
-        self.assertEqual(solver.bindings, [("math skill", "math")])
-        self.assertEqual(records[0]["details"], {"grader": "fixture-math"})
+        self.assertEqual(solver.bindings, [("harp skill", "harp")])
+        self.assertEqual(records[0]["details"], {"grader": "fixture-harp"})
         mock_grade.assert_called_once_with(examples[0], "\\boxed{1}")
 
     def test_metric_failure_and_missing_grade_are_not_counted_as_wrong_answers(self):

@@ -58,7 +58,7 @@ def _evaluate(
     domains = {example.domain for example in examples}
     if (
         len(domains) == 1
-        and next(iter(domains)) in {"math", "mmlu_pro"}
+        and next(iter(domains)) in {"harp", "mmlu_pro"}
         and getattr(solver, "supports_dspy_evaluation", False)
     ):
         return evaluate_with_dspy(examples, solver=solver, skill=skill)

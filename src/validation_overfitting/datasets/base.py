@@ -75,7 +75,7 @@ class Dataset(Protocol):
 
     ``instruction`` is the answer-format instruction given to the solver.
     ``load`` returns seeded, disjoint splits from the already-pinned source
-    ``revision``; ``rows_by_split`` replaces the download with in-memory rows
+    ``revision`` (None when the dataset pins its own source); ``rows_by_split`` replaces the download with in-memory rows
     for network-free fixtures. Options a dataset does not use are ignored. ``grade`` grades
     one homogeneous batch and preserves input order.
     """
@@ -87,7 +87,7 @@ class Dataset(Protocol):
         self,
         seed: int,
         *,
-        revision: str,
+        revision: str | None,
         rows_by_split: Mapping[str, Any] | None = None,
         **options: Any,
     ) -> DatasetBundle: ...

@@ -33,8 +33,8 @@ def evaluate_with_dspy(
     if not examples:
         raise ValueError("Cannot evaluate an empty split")
     domains = {example.domain for example in examples}
-    if len(domains) != 1 or next(iter(domains)) not in {"math", "mmlu_pro"}:
-        raise ValueError("DSPy evaluation requires one MATH or MMLU-Pro domain")
+    if len(domains) != 1 or next(iter(domains)) not in {"harp", "mmlu_pro"}:
+        raise ValueError("DSPy evaluation requires one HARP or MMLU-Pro domain")
     domain = next(iter(domains))
 
     try:

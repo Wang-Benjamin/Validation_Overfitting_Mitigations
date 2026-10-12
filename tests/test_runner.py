@@ -136,7 +136,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_train_examples_config_validation(self) -> None:
         models = (ModelConfig(name="m", model="openai/m", api_base="http://x"),)
-        datasets = (DatasetConfig(name="math"),)
+        datasets = (DatasetConfig(name="harp"),)
         ExperimentConfig(models=models, datasets=datasets, train_examples=1000, train_sampling="per_epoch")
         for bad in (0, -5, True, 2.5):
             with self.assertRaises(ValueError):

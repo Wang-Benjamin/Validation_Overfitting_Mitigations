@@ -17,8 +17,15 @@ models:
     # api_key_env: QWEN_API_KEY
 
 datasets:
-  - name: math
-    math_validation_fraction: 0.15
+  - name: harp
+    # HARP_raw.jsonl.zip at a pinned commit; downloaded once into
+    # ~/.cache/validation_overfitting/ and verified against sha256.
+    source_url: https://raw.githubusercontent.com/aadityasingh/HARP/dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2/HARP_raw.jsonl.zip
+    sha256: f1baeebd14997a9b55f068a2a28ad28230d871d7b540c4ec45fc249886f49614
+    split: stratified_70_15_15
+    stratify_by: [level, subject]
+    # The test split depends only on split_seed; train/validation follow each run seed.
+    split_seed: 0
   - name: bigcodebench
     bigcode_version: v0.1.4
     # Supply a pinned, reviewed Docker image or image digest before code runs.

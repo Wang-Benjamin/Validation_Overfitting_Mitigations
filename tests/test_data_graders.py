@@ -20,31 +20,6 @@ from validation_overfitting.graders import (
 
 
 class DatasetAdapterTests(unittest.TestCase):
-    def test_math_keeps_published_test_and_carves_validation_from_train(self):
-        source_train = [
-            {"problem": f"Math task {i}", "solution": rf"Answer is \boxed{{{i}}}.", "type": "Algebra"}
-            for i in range(20)
-        ]
-        source_test = [
-            {"problem": f"Held-out math task {i}", "solution": rf"\boxed{{{i}}}"}
-            for i in range(5)
-        ]
-        bundle = load_dataset_bundle(
-            "math", seed=13, validation_fraction=0.2,
-            rows_by_split={"train": source_train, "test": source_test},
-        )
-        self.assertEqual((len(bundle.train), len(bundle.validation), len(bundle.test)), (16, 4, 5))
-        self.assertEqual({ex.task for ex in bundle.test}, {row["problem"] for row in source_test})
-        self.assertTrue(all("solution" not in ex.task for ex in bundle.train))
-        self.assertEqual(bundle.split_hashes, load_dataset_bundle(
-            "math", seed=13, validation_fraction=0.2,
-            rows_by_split={"train": source_train, "test": source_test},
-        ).split_hashes)
-        self.assertNotEqual(bundle.split_ids["validation"], load_dataset_bundle(
-            "math", seed=14, validation_fraction=0.2,
-            rows_by_split={"train": source_train, "test": source_test},
-        ).split_ids["validation"])
-
     def test_bigcode_uses_instruct_prompt_and_seeded_70_15_15(self):
         rows = [
             {
@@ -134,43 +109,6 @@ class DatasetAdapterTests(unittest.TestCase):
                 rows_by_split={"validation": rows[:2], "test": rows[2:] + [conflicting]},
             )
 
-    def test_math_training_copy_of_a_test_problem_is_dropped(self):
-        bundle = load_dataset_bundle(
-            "math", seed=0, validation_fraction=0.5,
-            rows_by_split={
-                "train": [
-                    {"problem": "Same task", "solution": r"\boxed{1}"},
-                    {"problem": "Different task", "solution": r"\boxed{2}"},
-                    {"problem": "Third task", "solution": r"\boxed{3}"},
-                ],
-                "test": [{"problem": "Same  task", "solution": r"\boxed{1}"}],
-            },
-        )
-        training_tasks = {ex.task for ex in bundle.train + bundle.validation}
-        self.assertEqual(training_tasks, {"Different task", "Third task"})
-        self.assertEqual(bundle.metadata["dropped_train_ids"]["overlaps_test"], ["math/fixture/train/0"])
-
-    def test_math_repeated_training_problems_are_deduplicated(self):
-        train = [
-            {"problem": "Repeated task", "solution": r"First write-up \boxed{4}"},
-            {"problem": "Ambiguous task", "solution": r"\boxed{1}"},
-            {"problem": "Repeated  task", "solution": r"Second write-up \boxed{ 4 }"},
-            {"problem": "Ambiguous task", "solution": r"\boxed{2}"},
-        ] + [{"problem": f"Unique task {i}", "solution": rf"\boxed{{{i}}}"} for i in range(6)]
-        bundle = load_dataset_bundle(
-            "math", seed=0, validation_fraction=0.25,
-            rows_by_split={"train": train, "test": [{"problem": "Held out", "solution": r"\boxed{0}"}]},
-        )
-        examples = bundle.train + bundle.validation
-        self.assertEqual(len(examples), 7)
-        self.assertEqual([ex.id for ex in examples if ex.task.startswith("Repeated")], ["math/fixture/train/0"])
-        self.assertFalse(any(ex.task == "Ambiguous task" for ex in examples))
-        dropped = bundle.metadata["dropped_train_ids"]
-        self.assertEqual(dropped["repeated_in_train"], ["math/fixture/train/2"])
-        self.assertEqual(dropped["conflicting_answers"], ["math/fixture/train/1", "math/fixture/train/3"])
-        self.assertEqual(bundle.metadata["deduplicated_count"], 3)
-
-
 class GraderTests(unittest.TestCase):
     def test_docker_preflight_requires_local_image_before_model_calls(self):
         grader = DockerBigCodeBenchGrader("grader@sha256:" + "a" * 64)
@@ -191,10 +129,10 @@ class GraderTests(unittest.TestCase):
                 grader.preflight()
             run.assert_called_once()
 
-    def test_nested_math_box_extraction(self):
+    def test_nested_box_extraction(self):
         self.assertEqual(extract_last_boxed(r"First \boxed{0}, then \boxed{\frac{1}{2}}"), r"\frac{1}{2}")
 
-    def test_unbraced_math_box_extraction(self):
+    def test_unbraced_box_extraction(self):
         # Two MATH training solutions (algebra/train/888 and 1011) write \boxed 2 without braces.
         self.assertEqual(extract_last_boxed(r"our answer is $\boxed 2$."), "2")
         self.assertEqual(extract_last_boxed(r"so $x^2 + y^2 = \boxed 9$."), "9")
@@ -203,8 +141,8 @@ class GraderTests(unittest.TestCase):
         self.assertEqual(extract_last_boxed(r"\fbox {5}"), "5")
         self.assertIsNone(extract_last_boxed(r"\boxedx 5"))
         self.assertIsNone(extract_last_boxed("no answer here"))
-        example = Example("math/algebra/train/1011", "math", "Find x^2+y^2.", {"solution": r"$x^2 + y^2 = \boxed 9$."})
-        self.assertTrue(grade(example, r"The answer is \boxed{9}.").correct)
+        example = Example("harp/2000/AMC_10/1", "harp", "Find x^2+y^2.", {"format": "expression", "answer": "$9$"})
+        self.assertTrue(grade(example, r"so $x^2 + y^2 = \boxed 9$.").correct)
         self.assertFalse(grade(example, r"The answer is \boxed{8}.").correct)
 
     def test_mmlu_choice_grading_rejects_ambiguous_letters(self):
