@@ -17,7 +17,7 @@ from .metrics import accuracy
 from .types import GradeResult
 
 if TYPE_CHECKING:
-    from ..runner import SolverProtocol
+    from ..optimization.loop import SolverProtocol
 
 
 class SkillBoundSolver(Protocol):

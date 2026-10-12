@@ -1,0 +1,259 @@
+"""The skill proposer: summarize training feedback, then write replacement skill candidates.
+
+Live calls use one composed ``dspy.Module`` with ``dspy.Predict`` submodules
+for the summarizer and the candidate writer. Injected predictor callables
+allow tests without a model endpoint or DSPy.
+"""
+
+from __future__ import annotations
+
+from contextlib import nullcontext
+from typing import Any, Callable
+
+from ..llm.client import _predictor, _read_output, _require_dspy
+from ..utils.progress import progress
+from .feedback import _summarize_feedback
+from .prompts import _DUPLICATE_RETRY_NOTE, _PROPOSAL_INSTRUCTIONS, _SUMMARY_INSTRUCTIONS
+
+
+def _write_candidates(
+    skill: str,
+    memory: str,
+    count: int,
+    domain: str,
+    *,
+    candidate_generator: Callable[..., Any],
+    call: Callable[..., Any],
+    max_duplicate_retries: int,
+) -> list[str]:
+    """Write ``count`` distinct replacement skills from the training summary.
+
+    A candidate that repeats the current skill or an earlier candidate is
+    regenerated without showing the earlier candidates.
+    """
+
+    candidates: list[str] = []
+    seen = {skill.strip()} if skill.strip() else set()
+    for candidate_number in range(1, count + 1):
+        progress(f"writing candidate skill {candidate_number}/{count}")
+        for attempt in range(1, max_duplicate_retries + 2):
+            result = call(
+                candidate_generator,
+                domain=domain,
+                current_skill=skill,
+                training_summary=memory,
+                candidate_number=candidate_number,
+                candidate_count=count,
+                candidate_attempt=attempt,
+                previous_candidates=(
+                    "\n\n---\n\n".join(candidates) if attempt == 1 else _DUPLICATE_RETRY_NOTE
+                ),
+            )
+            candidate = _read_output(result, "skill_document")
+            if candidate not in seen:
+                candidates.append(candidate)
+                seen.add(candidate)
+                break
+            progress(
+                f"candidate {candidate_number}: attempt {attempt} repeated an earlier "
+                "candidate; retrying without showing the earlier candidates"
+            )
+        else:
+            raise ValueError(
+                f"model did not produce distinct skill candidate {candidate_number} "
+                f"after {max_duplicate_retries + 1} attempts"
+            )
+    return candidates
+
+
+def _run_proposal(
+    skill: str,
+    records: list[dict],
+    count: int,
+    domain: str,
+    *,
+    summarizer: Callable[..., Any],
+    candidate_generator: Callable[..., Any],
+    call: Callable[..., Any],
+    max_chunk_chars: int,
+    max_summary_chars: int,
+    max_duplicate_retries: int,
+) -> tuple[str, list[str]]:
+    """Shared skill algorithm for DSPy Modules and injected test predictors."""
+
+    if not isinstance(skill, str):
+        raise TypeError("skill must be a string")
+    if not isinstance(records, list):
+        raise TypeError("records must be a list")
+    if count <= 0:
+        raise ValueError("count must be positive")
+    if not isinstance(domain, str) or not domain.strip():
+        raise ValueError("domain must be a nonempty string")
+
+    memory = _summarize_feedback(
+        skill,
+        records,
+        domain,
+        summarizer=summarizer,
+        call=call,
+        max_chunk_chars=max_chunk_chars,
+        max_summary_chars=max_summary_chars,
+    )
+    candidates = _write_candidates(
+        skill,
+        memory,
+        count,
+        domain,
+        candidate_generator=candidate_generator,
+        call=call,
+        max_duplicate_retries=max_duplicate_retries,
+    )
+    return memory, candidates
+
+
+def _skill_proposer_program(
+    lm: Any,
+    *,
+    max_chunk_chars: int,
+    max_summary_chars: int,
+    max_duplicate_retries: int,
+) -> Any:
+    """Compose feedback summarization and proposal as one DSPy program."""
+
+    dspy = _require_dspy()
+
+    class FeedbackSkillProgram(dspy.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.summarizer = dspy.Predict(
+                dspy.Signature(
+                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
+                    _SUMMARY_INSTRUCTIONS,
+                )
+            )
+            self.candidate_generator = dspy.Predict(
+                dspy.Signature(
+                    "domain, current_skill, training_summary, candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document",
+                    _PROPOSAL_INSTRUCTIONS,
+                )
+            )
+
+        def forward(self, skill: str, records: list[dict], count: int, domain: str) -> Any:
+            context = dspy.context(lm=lm) if lm is not None else nullcontext()
+            with context:
+                memory, candidates = _run_proposal(
+                    skill,
+                    records,
+                    count,
+                    domain,
+                    summarizer=self.summarizer,
+                    candidate_generator=self.candidate_generator,
+                    call=lambda predictor, **kwargs: predictor(**kwargs),
+                    max_chunk_chars=max_chunk_chars,
+                    max_summary_chars=max_summary_chars,
+                    max_duplicate_retries=max_duplicate_retries,
+                )
+            return dspy.Prediction(training_summary=memory, candidates=candidates)
+
+    return FeedbackSkillProgram()
+
+
+class SkillProposer:
+    """Fold all training feedback into memory, then propose replacement skills."""
+
+    def __init__(
+        self,
+        lm: Any = None,
+        *,
+        summary_predictor: Callable[..., Any] | None = None,
+        proposal_predictor: Callable[..., Any] | None = None,
+        max_feedback_chars: int = 24_000,
+        max_chunk_chars: int | None = None,
+        max_summary_chars: int = 12_000,
+        max_duplicate_retries: int = 2,
+    ):
+        if max_chunk_chars is None:
+            max_chunk_chars = max_feedback_chars
+        if max_chunk_chars <= 0:
+            raise ValueError("max_feedback_chars must be positive")
+        if max_summary_chars <= 0:
+            raise ValueError("max_summary_chars must be positive")
+        if max_duplicate_retries < 0:
+            raise ValueError("max_duplicate_retries cannot be negative")
+        self.lm = lm
+        self.max_chunk_chars = max_chunk_chars
+        self.max_summary_chars = max_summary_chars
+        self.max_duplicate_retries = max_duplicate_retries
+        self._summary_uses_dspy = summary_predictor is None
+        self._proposal_uses_dspy = proposal_predictor is None
+        self.program = None
+        if summary_predictor is None and proposal_predictor is None:
+            self.program = _skill_proposer_program(
+                lm,
+                max_chunk_chars=max_chunk_chars,
+                max_summary_chars=max_summary_chars,
+                max_duplicate_retries=max_duplicate_retries,
+            )
+            self.summary_predictor = self.program.summarizer
+            self.proposal_predictor = self.program.candidate_generator
+        else:
+            self.summary_predictor = (
+                summary_predictor
+                if summary_predictor is not None
+                else _predictor(
+                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
+                    _SUMMARY_INSTRUCTIONS,
+                )
+            )
+            self.proposal_predictor = (
+                proposal_predictor
+                if proposal_predictor is not None
+                else _predictor(
+                    "domain, current_skill, training_summary, candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document",
+                    _PROPOSAL_INSTRUCTIONS,
+                )
+            )
+
+    def _call(self, predictor: Callable[..., Any], uses_dspy: bool, **kwargs: Any) -> Any:
+        context = _require_dspy().context(lm=self.lm) if uses_dspy and self.lm is not None else nullcontext()
+        with context:
+            return predictor(**kwargs)
+
+    def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
+        if self.program is not None:
+            return self.program(skill=skill, records=records, count=count, domain=domain).candidates
+
+        def call_predictor(predictor: Callable[..., Any], **kwargs: Any) -> Any:
+            uses_dspy = (
+                self._summary_uses_dspy
+                if predictor is self.summary_predictor
+                else self._proposal_uses_dspy
+            )
+            return self._call(predictor, uses_dspy, **kwargs)
+
+        _, candidates = _run_proposal(
+            skill,
+            records,
+            count,
+            domain,
+            summarizer=self.summary_predictor,
+            candidate_generator=self.proposal_predictor,
+            call=call_predictor,
+            max_chunk_chars=self.max_chunk_chars,
+            max_summary_chars=self.max_summary_chars,
+            max_duplicate_retries=self.max_duplicate_retries,
+        )
+        return candidates
+
+
+def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:
+    if len(texts) != expected_count:
+        raise RuntimeError(f"Proposer returned {len(texts)} candidates; expected {expected_count}")
+    if any(not isinstance(text, str) or not text.strip() for text in texts):
+        raise RuntimeError("Proposer returned an empty or invalid skill candidate")
+    if len(set(texts)) != len(texts):
+        raise RuntimeError("Proposer returned duplicate skill candidates")
+    return texts
+
+
+__all__ = ["SkillProposer"]
