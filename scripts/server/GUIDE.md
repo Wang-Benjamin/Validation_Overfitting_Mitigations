@@ -52,7 +52,7 @@ bash scripts/server/02_start_vllm.sh
 
 # 3. (Optional) restore earlier results so the experiment resumes.
 #    Drag the backup from your computer into the repo folder in VS Code, then:
-bash scripts/server/06_restore.sh runs_train1000_XXXXXXXX_XXXXZ.tgz
+bash scripts/server/06_restore.sh backups/results_XXXXXXXX_XXXXZ.tgz
 
 # 4. Start the experiment (HARP, seed 0, full validation set)
 bash scripts/server/03_run.sh harp 0 1.0
@@ -81,7 +81,7 @@ bash scripts/server/05_backup.sh
 
 epochs: 20
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
-output_dir: runs_train1000
+output_dir: results
 max_feedback_chars: 24000
 train_examples: 1000        # 1,000 training problems per epoch
 train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample every epoch)
@@ -124,18 +124,22 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 
 ## 5. Saving results and resuming
 
-Each run's results are in `runs_train1000/<dataset>/<model>/seed_<seed>_val_<fraction>/`:
+Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
 
 | File | Contents |
 |---|---|
-| `baseline.json` | Validation and test accuracy with no skill |
-| `history.jsonl` | One record per epoch and per candidate skill |
-| `predictions/` | Every answer and whether it was correct |
-| `candidates/`, `skills/` | Every candidate skill, and the accepted skills |
+| `config.json`, `manifest.json` | The run's settings, the dataset source, and which problems are in each split |
+| `metrics/baseline.json` | Validation and test accuracy with no skill |
+| `metrics/history.jsonl` | One record per epoch and per candidate skill |
+| `skills/accepted/` | The accepted skills (`skill_000.md` is the empty starting skill) |
+| `skills/candidates/epoch_NNN/` | Every candidate skill of an epoch and its validation score |
+| `train/`, `validation/`, `test/` | Every answer and whether it was correct, per epoch (and per candidate on validation) |
 | `plots/` | Figures, updated after each epoch |
-| `config.json`, `manifest.json` | The run's settings, the dataset revision, and which problems are in each split |
+| `_incomplete/attempt_NN/epoch_NNN/` | Files of an epoch that was interrupted and then retried |
 
-**Resuming:** results are saved after every completed epoch. Running the same `03_run.sh` command again continues from the last completed epoch; an unfinished epoch starts over.
+`results/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results/summary/`.
+
+**Resuming:** results are saved after every completed epoch. Running the same `03_run.sh` command again continues from the last completed epoch; an unfinished epoch starts over, and its earlier files move to `_incomplete/`.
 
 **Back up before the server resets:** run `05_backup.sh` and download the file. After a reset, put it back with `06_restore.sh` before starting the experiment.
 
@@ -145,11 +149,11 @@ Each run's results are in `runs_train1000/<dataset>/<model>/seed_<seed>_val_<fra
 |---|---|
 | Code, `configs/` (including `configs/templates/`), `scripts/` | `logs/` (`vllm.log`, `run_*.log`): they grow and change on every run |
 | | `*.tgz` backups: binary files, and git keeps every version forever |
-| | `predictions/` under `runs*/`: ~10–20 MB more per epoch |
+| | Run folders under `results/` (ignored except `summary/` and `dataset_info.json`): ~10–20 MB more per epoch |
 
 `.gitignore` excludes `logs/` and new `*.tgz` backups. The archived MATH pilot (`runs_train1000/` and `runs_backup_20261009_0410.tgz`) is still committed; agree with the team before removing it from git (`git rm -r --cached runs_train1000 runs_backup_20261009_0410.tgz`; the files stay on disk).
 
-To keep results in git, commit only the summaries (`baseline.json`, `history.jsonl`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
+To keep more results in git, commit only the summaries (`metrics/`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
 
 **While an experiment is running, do not switch branches on the server (`git checkout`) and do not use `git add .`.** Switching branches replaces code files that are in use; `git add .` stages every log and result.
 

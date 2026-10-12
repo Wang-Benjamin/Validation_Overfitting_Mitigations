@@ -138,7 +138,7 @@ def run_experiment(
                 raise RuntimeError("Run history has missing or duplicate completed epochs")
             skill_version = int(latest["skill_version"])
             current_skill_attempt = int(latest.get("skill_attempt", 0))
-            current_skill = store.load_skill(skill_version, attempt=current_skill_attempt)
+            current_skill = store.load_skill(skill_version)
             val_accuracy = float(latest["validation_accuracy"])
             test_accuracy = float(latest["test_accuracy"])
             cumulative_val_evals = (
@@ -213,6 +213,11 @@ def run_experiment(
             and event.get("record_type") in {"epoch_attempt_start", "candidate"}
         ]
         attempt = max(previous_attempts, default=-1) + 1
+        if attempt > 0:
+            # The abandoned attempt's files still occupy the main folders. Move
+            # them aside before recording this attempt, so a crash during the
+            # move repeats it under the same attempt number.
+            store.quarantine_attempt(epoch, attempt - 1, keep_skill_version=skill_version)
         store.append_event(
             {"record_type": "epoch_attempt_start", "epoch": epoch, "attempt": attempt}
         )
@@ -234,7 +239,7 @@ def run_experiment(
             f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
             f"then writing {spec.candidate_count} candidate skills"
         )
-        store.save_predictions("train", epoch, train_records, attempt=attempt)
+        store.save_predictions("train", epoch, train_records)
         candidates = _candidate_texts(
             proposer.propose(current_skill, train_records, spec.candidate_count, bundle.name),
             spec.candidate_count,
@@ -277,8 +282,8 @@ def run_experiment(
                 bundle.test, solver=solver, skill=candidate_skill
             )
             skill_version += 1
-            store.save_skill(skill_version, candidate_skill, attempt=attempt)
-            store.save_predictions("test", epoch, test_records, attempt=attempt)
+            store.save_skill(skill_version, candidate_skill)
+            store.save_predictions("test", epoch, test_records)
             current_skill = candidate_skill
             current_skill_attempt = attempt
             val_accuracy = candidate_scores[best_index]

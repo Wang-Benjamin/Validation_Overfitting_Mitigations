@@ -316,7 +316,7 @@ class RunnerTests(unittest.TestCase):
                 run_experiment(
                     self.bundle, solver=solver, proposer=proposer, store=store, spec=spec
                 )
-            self.assertTrue((Path(temp) / "candidates" / "epoch_001_candidate_01.json").exists())
+            self.assertTrue((Path(temp) / "skills" / "candidates" / "epoch_001" / "candidate_01.json").exists())
             store.append_event = original_append
 
             result = run_experiment(
@@ -329,14 +329,20 @@ class RunnerTests(unittest.TestCase):
                 {(event["attempt"], event["candidate_index"]) for event in candidate_events},
                 {(0, 0), (0, 1), (1, 0), (1, 1)},
             )
-            self.assertEqual(len({event["skill_path"] for event in candidate_events}), 4)
-            self.assertEqual(len({event["predictions_path"] for event in candidate_events}), 4)
+            # The abandoned attempt's files moved to _incomplete/; both attempts stay readable.
+            skill_files = {store.candidate_artifact(event, "skill_path") for event in candidate_events}
+            prediction_files = {store.candidate_artifact(event, "predictions_path") for event in candidate_events}
+            self.assertEqual(len(skill_files), 4)
+            self.assertEqual(len(prediction_files), 4)
+            self.assertTrue(all(path.exists() for path in skill_files | prediction_files))
+            self.assertEqual(store.candidate_artifact(candidate_events[0]).read_text(), "improved")
             self.assertEqual(
-                (Path(temp) / candidate_events[0]["skill_path"]).read_text(), "improved"
+                store.candidate_artifact(candidate_events[0]),
+                Path(temp) / "_incomplete" / "attempt_00" / "epoch_001" / "skills" / "candidates" / "epoch_001" / "candidate_00.md",
             )
             self.assertEqual(
-                (Path(temp) / next(
-                    event["skill_path"] for event in candidate_events
+                store.candidate_artifact(next(
+                    event for event in candidate_events
                     if event["attempt"] == 1 and event["candidate_index"] == 0
                 )).read_text(),
                 "tie",
@@ -372,8 +378,8 @@ class RunnerTests(unittest.TestCase):
                 run_experiment(
                     self.bundle, solver=solver, proposer=proposer, store=store, spec=spec
                 )
-            self.assertEqual(store.load_skill(1, attempt=0), "improved")
-            self.assertEqual(len(store.load_predictions("test", 1, attempt=0)), 2)
+            self.assertEqual(store.load_skill(1), "improved")
+            self.assertEqual(len(store.load_predictions("test", 1)), 2)
             store.append_event = original_append
 
             result = run_experiment(
@@ -387,7 +393,12 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(completed[0]["skill_version"], 0)
             self.assertEqual(result["far_denominator"], 0)
             self.assertIsNone(result["far_rate"])
-            self.assertEqual(store.load_predictions("test", 1, attempt=1), [])
+            # The retry evaluated no test set; the orphaned evaluation and skill were moved aside.
+            self.assertEqual(store.load_predictions("test", 1), [])
+            self.assertFalse((Path(temp) / "skills" / "accepted" / "skill_001.md").exists())
+            abandoned = store.incomplete_dir(1, 0)
+            self.assertEqual((abandoned / "skills" / "accepted" / "skill_001.md").read_text(), "improved")
+            self.assertTrue((abandoned / "test" / "epoch_001.jsonl").exists())
 
     def test_accepted_retry_loads_skill_from_committed_attempt(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -428,10 +439,11 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(result["skill_version"], 1)
             self.assertEqual(result["far_denominator"], 1)
             self.assertEqual(epoch["cumulative_validation_evaluations"], 10)
-            self.assertEqual(store.load_skill(1, attempt=0), "improved")
-            self.assertEqual(store.load_skill(1, attempt=1), "improved")
-            self.assertEqual(len(store.load_predictions("test", 1, attempt=0)), 2)
-            self.assertEqual(len(store.load_predictions("test", 1, attempt=1)), 2)
+            abandoned = store.incomplete_dir(1, 0)
+            self.assertEqual((abandoned / "skills" / "accepted" / "skill_001.md").read_text(), "improved")
+            self.assertEqual(store.load_skill(1), "improved")
+            self.assertTrue((abandoned / "test" / "epoch_001.jsonl").exists())
+            self.assertEqual(len(store.load_predictions("test", 1)), 2)
             calls_before_resume = len(solver.calls)
             run_experiment(
                 self.bundle, solver=solver, proposer=AlwaysImproveProposer(),

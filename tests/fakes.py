@@ -96,3 +96,50 @@ class FakeDSPySolver:
 
     def solve(self, task, skill, domain):
         raise AssertionError("DSPy evaluation should call the bound program")
+
+
+SUBJECTS = ("algebra", "geometry")
+
+
+def _row(index: int, **extra) -> dict:
+    row = {
+        "year": "2000",
+        "contest": "AMC_10A",
+        "number": index + 1,
+        "level": 1 + index % 3,
+        "subject": SUBJECTS[(index // 3) % 2],
+        "problem": f"Synthetic problem {index}: compute {index} + {index}.",
+        "answer": f"${2 * index}$",
+        "solution_1": f"Add to get $\\boxed{{{2 * index}}}$.",
+        "multiple_choice_only": False,
+        "choices": None,
+        "answer_choice": None,
+        "other_appearances": None,
+    }
+    row.update(extra)
+    return row
+
+
+def _fixture_rows() -> list[dict]:
+    """30 answerable problems in 6 (level, subject) strata, plus rows to drop."""
+
+    rows = [_row(index) for index in range(30)]
+    # Two multiple-choice-only problems: the answer needs the choices.
+    for index in (0, 1):
+        rows[index].update(
+            multiple_choice_only=True,
+            problem=f"Synthetic problem {index}: which choice is largest?",
+            answer="$\\text{Increases}$",
+            choices={"A": "$1$", "B": "$\\text{Increases}$", "C": "$3$", "D": "$4$", "E": "$5$"},
+            answer_choice="B",
+        )
+    rows[7]["other_appearances"] = [{"year": "2000", "contest": "AMC_12A", "number": 4}]
+    # Proof-only problems have no answer.
+    rows += [_row(100, contest="USAMO", answer="", level=7), _row(101, contest="USAMO", answer=None, level=8)]
+    # A repeated copy (same text and answer) and a conflicting pair (same text, different answers).
+    rows.append({**rows[5], "contest": "AMC_12A"})
+    rows += [
+        _row(40, problem="Synthetic duplicate text.", answer="$1$"),
+        _row(41, problem="Synthetic duplicate text.", answer="$2$"),
+    ]
+    return rows

@@ -100,7 +100,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     examples = {example.id: example for split in (bundle.train, bundle.validation, bundle.test) for example in split}
     counts: Counter[str] = Counter()
     disagreements: list[dict[str, Any]] = []
-    for path in sorted((run_dir / "predictions").glob("*.jsonl")):
+    for path in sorted(p for split in ("train", "validation", "test") for p in (run_dir / split).glob("*.jsonl")):
         for record in _load_jsonl(path):
             reference = _reference_correct(examples[record["id"]], record["answer"])
             counts["checked"] += 1

@@ -14,16 +14,37 @@ from .llm.solver import Solver
 from .optimization.loop import RunSpec, run_experiment
 from .optimization.proposer import SkillProposer
 from .results.plots import generate_comparison_plots, generate_run_plots
-from .results.store import RunStore
+from .results.store import RunStore, save_dataset_info
 from .results.tables import write_summary_csv
-from .utils.hashing import _slug
+from .utils.hashing import _safe_token
+
+
+# The selection method of the current experiment: accept the best candidate
+# only if it is strictly better on the fixed validation subset.
+METHOD = "greedy"
 
 
 def run_directory(
-    root: str | Path, model: str, dataset: str, seed: int, validation_fraction: float
+    root: str | Path,
+    model: str,
+    dataset: str,
+    seed: int,
+    validation_fraction: float,
+    method: str = METHOD,
 ) -> Path:
+    """``<root>/<dataset>/<method>/<model>/val_<fraction in basis points>/seed_<seed>``."""
+
     percentage = round(validation_fraction * 10_000)
-    return Path(root) / _slug(dataset) / _slug(model) / f"seed_{seed}_val_{percentage:05d}"
+    return (
+        Path(root) / _safe_token(dataset) / _safe_token(method) / _safe_token(model)
+        / f"val_{percentage:05d}" / f"seed_{seed}"
+    )
+
+
+def summary_directory(root: str | Path) -> Path:
+    """Cross-run plots and tables; the only part of ``results/`` tracked by git."""
+
+    return Path(root) / "summary"
 
 
 def _selected_items(
@@ -91,6 +112,7 @@ def run_configured(
                 seed,
                 **dataset_config.loader_options(),
             )
+            save_dataset_info(output_root, bundle)
             for model in models:
                 solver_lm = make_dspy_lm(
                     model.model,
@@ -155,8 +177,8 @@ def run_configured(
             for path in sorted(output_root.rglob("manifest.json"))
             if RunStore(path.parent).last_completed_epoch() is not None
         ]
-        generate_comparison_plots(all_completed_dirs, output_root / "comparison_plots")
-        write_summary_csv(all_completed_dirs, output_root / "summary.csv")
+        generate_comparison_plots(all_completed_dirs, summary_directory(output_root) / "comparison_plots")
+        write_summary_csv(all_completed_dirs, summary_directory(output_root) / "summary.csv")
     return results
 
 

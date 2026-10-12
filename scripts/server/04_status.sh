@@ -13,15 +13,15 @@ if [ -f "$LOG_DIR/vllm.log" ]; then
   grep "throughput" "$LOG_DIR/vllm.log" | tail -1
 fi
 
-for history in $(find runs* -path "*$MODEL_NAME*" -name history.jsonl 2>/dev/null | sort); do
+for history in $(find results runs* -path "*$MODEL_NAME*" -name history.jsonl -not -path "*/_incomplete/*" 2>/dev/null | sort); do
   run="$(dirname "$history")"
+  [ "$(basename "$run")" = metrics ] && run="$(dirname "$run")"
   echo
   echo "== $run =="
-  RUN="$run" python3 - <<'PY'
+  HISTORY="$history" python3 - <<'PY'
 import json, os
 from pathlib import Path
-run = Path(os.environ["RUN"])
-for line in (run / "history.jsonl").read_text().splitlines():
+for line in Path(os.environ["HISTORY"]).read_text().splitlines():
     if not line.strip():
         continue
     e = json.loads(line)

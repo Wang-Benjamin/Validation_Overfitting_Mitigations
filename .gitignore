@@ -8,11 +8,15 @@ build/
 dist/
 runs/
 
-# Logs and local outputs (results/summary/ stays tracked)
+# Logs and local outputs. In results/, only summary/ and each dataset's
+# dataset_info.json stay tracked.
 logs/*
 !logs/.gitkeep
 results/*
-!results/summary/
+!results/*/
+results/*/*
+!results/*/dataset_info.json
+!results/summary/**
 pilots/
 runs_smoke/
 *.tgz

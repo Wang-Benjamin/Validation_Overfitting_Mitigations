@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .config import load_config
-from .pipeline import estimate_configured, run_configured
+from .pipeline import estimate_configured, run_configured, summary_directory
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.tables import write_summary_csv
 
@@ -32,9 +32,9 @@ def _plot_command(args: argparse.Namespace) -> int:
     paths: list[Path] = []
     for run_dir in run_dirs:
         paths.extend(generate_run_plots(run_dir))
-    paths.extend(generate_comparison_plots(run_dirs, root / "comparison_plots"))
+    paths.extend(generate_comparison_plots(run_dirs, summary_directory(root) / "comparison_plots"))
     if run_dirs:
-        paths.append(write_summary_csv(run_dirs, root / "summary.csv"))
+        paths.append(write_summary_csv(run_dirs, summary_directory(root) / "summary.csv"))
     print(json.dumps([str(path) for path in paths], indent=2))
     return 0
 
