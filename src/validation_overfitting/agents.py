@@ -15,210 +15,17 @@ import json
 from contextlib import nullcontext
 from typing import Any, Callable, Mapping, Sequence
 
-from .datasets.harp import INSTRUCTION as _HARP_INSTRUCTION
+from .llm.client import _predictor, _read_output, _require_dspy, make_dspy_lm
+from .llm.solver import _DOMAIN_ALIASES, _DOMAIN_INSTRUCTIONS, _domain_instruction, _solver_program, Solver
+from .optimization.prompts import (
+    _DUPLICATE_RETRY_NOTE,
+    _MAX_SUMMARY_COMPRESSIONS,
+    _PROPOSAL_INSTRUCTIONS,
+    _SOLVER_INSTRUCTIONS,
+    _SUMMARY_COMPRESSION_REQUEST,
+    _SUMMARY_INSTRUCTIONS,
+)
 from .progress import progress
-
-
-_SOLVER_INSTRUCTIONS = (
-    "Solve the task using the current reusable skill document. The task is the "
-    "first input. Do not request or assume access to grader tests, reference "
-    "answers, or feedback before producing your answer. Follow the domain's "
-    "output instructions."
-)
-
-_SUMMARY_INSTRUCTIONS = (
-    "Update a compact memory of patterns in TRAINING feedback. Read every "
-    "character of this feedback chunk, including any continuation of a split "
-    "record. Preserve concrete, generalizable lessons and failure modes; do not "
-    "memorize reference answers or copy examples into the skill. The next chunk "
-    "will receive only your updated memory. Keep it concise: the updated memory "
-    "must be at most max_summary_chars characters, so merge overlapping lessons "
-    "and drop the least useful ones instead of only appending."
-)
-
-# Sent in place of a feedback chunk when an updated memory is over the limit.
-_SUMMARY_COMPRESSION_REQUEST = (
-    "[No new feedback. The memory above is {length} characters, over the limit "
-    "of {limit}. Rewrite it in at most {limit} characters: merge overlapping "
-    "lessons, keep the most general and most frequent ones, and drop the rest.]"
-)
-_MAX_SUMMARY_COMPRESSIONS = 2
-
-# Small models tend to copy an earlier candidate shown in the prompt verbatim.
-# After such a duplicate, the earlier candidates are hidden and replaced by this note.
-_DUPLICATE_RETRY_NOTE = (
-    "[Your previous attempt repeated an earlier candidate word for word. The "
-    "earlier candidates are hidden from this attempt. Write a new skill document "
-    "that takes a clearly different approach: different emphasis, structure, or methods.]"
-)
-
-_PROPOSAL_INSTRUCTIONS = (
-    "Write one complete replacement skill document for future tasks in this "
-    "domain. Use only the current skill and summarized TRAINING feedback. "
-    "Include transferable methods and checks, not task-specific answers. "
-    "Produce a distinct candidate for the requested candidate number. "
-    "Return only the complete replacement skill document."
-)
-
-_DOMAIN_INSTRUCTIONS = {
-    "math": _HARP_INSTRUCTION,
-}
-
-_DOMAIN_ALIASES = {
-    "harp": "math",
-    "math": "math",
-}
-
-
-def _require_dspy() -> Any:
-    try:
-        import dspy
-    except ImportError as exc:
-        raise ImportError(
-            "DSPy is required for live model calls. Install the project's dspy "
-            "dependency, or inject predictor callables for tests."
-        ) from exc
-    return dspy
-
-
-def make_dspy_lm(
-    model: str,
-    api_base: str,
-    api_key: str | None = None,
-    *,
-    temperature: float = 0.0,
-    max_tokens: int = 4096,
-    cache: bool = False,
-    num_retries: int = 0,
-) -> Any:
-    """Create a DSPy LM for an OpenAI-compatible Llama, DeepSeek, or Qwen API.
-
-    ``api_key=None`` lets LiteLLM read ``OPENAI_API_KEY`` from the environment;
-    an explicit empty key is valid for local endpoints that require no secret.
-    A model name without ``openai/`` receives that prefix for LiteLLM routing.
-    """
-    if not model or not model.strip():
-        raise ValueError("model must be a nonempty model ID")
-    if not api_base or not api_base.strip():
-        raise ValueError("api_base must be a nonempty OpenAI-compatible URL")
-    if max_tokens <= 0:
-        raise ValueError("max_tokens must be positive")
-    if num_retries < 0:
-        raise ValueError("num_retries cannot be negative")
-    dspy = _require_dspy()
-    routed_model = model if model.startswith("openai/") else f"openai/{model}"
-    kwargs: dict[str, Any] = {
-        "api_base": api_base,
-        "model_type": "chat",
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "cache": cache,
-        "num_retries": num_retries,
-    }
-    if api_key is not None:
-        kwargs["api_key"] = api_key
-    return dspy.LM(routed_model, **kwargs)
-
-
-def _predictor(signature: str, instructions: str) -> Any:
-    dspy = _require_dspy()
-    return dspy.Predict(dspy.Signature(signature, instructions))
-
-
-def _read_output(result: Any, field: str) -> str:
-    if isinstance(result, str):
-        value = result
-    elif isinstance(result, Mapping):
-        value = result.get(field)
-    else:
-        value = getattr(result, field, None)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"model response has no nonempty {field!r} field")
-    return value.strip()
-
-
-def _domain_instruction(domain: str) -> str:
-    key = _DOMAIN_ALIASES.get(domain.strip().lower().replace("-", "_"))
-    if key is None:
-        return "Return the answer in the format requested by the task."
-    return _DOMAIN_INSTRUCTIONS[key]
-
-
-def _solver_program(lm: Any, skill: str, domain: str) -> Any:
-    """Build a DSPy program with a skill fixed for one evaluation pass."""
-
-    dspy = _require_dspy()
-    domain_instructions = _domain_instruction(domain)
-
-    class SkillConditionedSolver(dspy.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.predictor = dspy.Predict(
-                dspy.Signature(
-                    "task, skill_document, domain_instructions -> answer",
-                    _SOLVER_INSTRUCTIONS,
-                )
-            )
-
-        def forward(self, task: str) -> Any:
-            if not isinstance(task, str) or not task.strip():
-                raise ValueError("task must be a nonempty string")
-            context = dspy.context(lm=lm) if lm is not None else nullcontext()
-            with context:
-                result = self.predictor(
-                    task=task,
-                    skill_document=skill,
-                    domain_instructions=domain_instructions,
-                )
-            return dspy.Prediction(answer=_read_output(result, "answer"))
-
-    return SkillConditionedSolver()
-
-
-class Solver:
-    """One model prediction per task; never supplies grader tests or retries."""
-
-    def __init__(self, lm: Any = None, predictor: Callable[..., Any] | None = None):
-        self.lm = lm
-        self.supports_dspy_evaluation = predictor is None
-        self.predictor = predictor
-        self._programs: dict[tuple[str, str], Any] = {}
-
-    def program_for(self, skill: str, domain: str) -> Any:
-        """Return a skill-bound DSPy Module for ``dspy.Evaluate``.
-
-        The skill is held by the module so evaluation examples need only expose
-        ``task`` as an input; reference answers and tests remain labels.
-        """
-
-        if not self.supports_dspy_evaluation:
-            raise RuntimeError("an injected predictor is not a DSPy program")
-        if not isinstance(skill, str):
-            raise TypeError("skill must be a string")
-        if not isinstance(domain, str) or not domain.strip():
-            raise ValueError("domain must be a nonempty string")
-        key = (skill, domain)
-        if key not in self._programs:
-            self._programs[key] = _solver_program(self.lm, skill, domain)
-        return self._programs[key]
-
-    def solve(self, task: str, skill: str, domain: str) -> str:
-        if not isinstance(task, str) or not task.strip():
-            raise ValueError("task must be a nonempty string")
-        if not isinstance(skill, str):
-            raise TypeError("skill must be a string")
-        if not isinstance(domain, str) or not domain.strip():
-            raise ValueError("domain must be a nonempty string")
-        if self.supports_dspy_evaluation:
-            result = self.program_for(skill, domain)(task=task)
-        else:
-            assert self.predictor is not None
-            result = self.predictor(
-                task=task,
-                skill_document=skill,
-                domain_instructions=_domain_instruction(domain),
-            )
-        return _read_output(result, "answer")
 
 
 def _training_record_json(index: int, record: Mapping[str, Any]) -> str:
@@ -513,4 +320,14 @@ class SkillProposer:
         return candidates
 
 
-__all__ = ["Solver", "SkillProposer", "make_dspy_lm"]
+# Moved names stay importable from this module.
+__all__ = [
+    "Solver",
+    "SkillProposer",
+    "make_dspy_lm",
+    "_DOMAIN_ALIASES",
+    "_DOMAIN_INSTRUCTIONS",
+    "_SOLVER_INSTRUCTIONS",
+    "_domain_instruction",
+    "_solver_program",
+]
