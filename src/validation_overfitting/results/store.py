@@ -23,6 +23,11 @@ from ..utils.io import (
 )
 
 
+# Version of the run-folder format. Folders written by older code lack it in
+# config.json and must not be resumed: their records follow other rules.
+LAYOUT_VERSION = 2
+
+
 class RunStore:
     """Read and write one run's reproducible artifact directory.
 
@@ -53,7 +58,14 @@ class RunStore:
         self.history_path = self.run_dir / "metrics" / "history.jsonl"
 
     def save_config(self, config: Mapping[str, Any]) -> Path:
-        return _save_immutable_json(self.run_dir / "config.json", config)
+        existing = self.load_config()
+        if existing is not None and existing.get("layout_version") != LAYOUT_VERSION:
+            raise ValueError(
+                f"{self.run_dir} holds a run written by an older version of this code "
+                f"(config.json has no layout_version {LAYOUT_VERSION}); it cannot be resumed. "
+                "Start new runs in a new output_dir such as results_v2."
+            )
+        return _save_immutable_json(self.run_dir / "config.json", {**config, "layout_version": LAYOUT_VERSION})
 
     def load_config(self) -> dict[str, Any] | None:
         path = self.run_dir / "config.json"

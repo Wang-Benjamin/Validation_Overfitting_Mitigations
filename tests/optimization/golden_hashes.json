@@ -1,7 +1,7 @@
 {
   "dspy": {
     "harp/dataset_info.json": "0a1ba1e36ac5b1a600230415a0f0858d522e9d748c7fd01a2dbe5db120c87d27",
-    "harp/greedy/fixture/val_05000/seed_0/config.json": "fd5553af8730a92532feec62065e890322a2d861ff5582d8a29de89a298356bb",
+    "harp/greedy/fixture/val_05000/seed_0/config.json": "2ffc913cb7fe7ebc11d9a06434af0e71b5906175f1a6904b7aac5a689d1ec2ed",
     "harp/greedy/fixture/val_05000/seed_0/manifest.json": "71b0e89bed335506fd335d99ac3671301db77a6d4f392ec71a493e2f6d0f3a59",
     "harp/greedy/fixture/val_05000/seed_0/metrics/baseline.json": "f4dfd47c1f03392e5a2828b5dd91db4f64bad4c0ef78b94808ad2ffc38876223",
     "harp/greedy/fixture/val_05000/seed_0/metrics/history.jsonl": "0d7d259c517c204751bad76189ae61e2b5c36a2b2fc05132426a740a3a78994f",
@@ -36,7 +36,7 @@
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_01.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_02.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_03.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
-    "harp/greedy/fixture/val_10000/seed_0/config.json": "81c6213d79d63444fd632e314c38d640ad18d7f42b4571c68f840f3a8c0f3b0e",
+    "harp/greedy/fixture/val_10000/seed_0/config.json": "aee80d30d0abea55301596ca9981940b81af069e2580e3365e71ea4146473dd1",
     "harp/greedy/fixture/val_10000/seed_0/manifest.json": "528c93754a173b6baf2c2990d960f7d1930d8730c24edb19c36a7168f54cee86",
     "harp/greedy/fixture/val_10000/seed_0/metrics/baseline.json": "d412a7d7d90e1cad97c7d3f3d3b8e3b7b1f837249b977f923a78657831f920d1",
     "harp/greedy/fixture/val_10000/seed_0/metrics/history.jsonl": "c383f873ecf8514d3f78fc89263c1d7b583cbd82db90955d100a681dfdd47ba6",
@@ -74,7 +74,7 @@
   },
   "plain": {
     "harp/dataset_info.json": "0a1ba1e36ac5b1a600230415a0f0858d522e9d748c7fd01a2dbe5db120c87d27",
-    "harp/greedy/fixture/val_05000/seed_0/config.json": "fd5553af8730a92532feec62065e890322a2d861ff5582d8a29de89a298356bb",
+    "harp/greedy/fixture/val_05000/seed_0/config.json": "2ffc913cb7fe7ebc11d9a06434af0e71b5906175f1a6904b7aac5a689d1ec2ed",
     "harp/greedy/fixture/val_05000/seed_0/manifest.json": "71b0e89bed335506fd335d99ac3671301db77a6d4f392ec71a493e2f6d0f3a59",
     "harp/greedy/fixture/val_05000/seed_0/metrics/baseline.json": "f4dfd47c1f03392e5a2828b5dd91db4f64bad4c0ef78b94808ad2ffc38876223",
     "harp/greedy/fixture/val_05000/seed_0/metrics/history.jsonl": "0d7d259c517c204751bad76189ae61e2b5c36a2b2fc05132426a740a3a78994f",
@@ -109,7 +109,7 @@
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_01.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_02.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
     "harp/greedy/fixture/val_05000/seed_0/validation/epoch_002_candidate_03.jsonl": "b30270dab34f4f8a36a7e6caaca64ed93837b6ea34d22fe6ab1dd3bbebea99a4",
-    "harp/greedy/fixture/val_10000/seed_0/config.json": "81c6213d79d63444fd632e314c38d640ad18d7f42b4571c68f840f3a8c0f3b0e",
+    "harp/greedy/fixture/val_10000/seed_0/config.json": "aee80d30d0abea55301596ca9981940b81af069e2580e3365e71ea4146473dd1",
     "harp/greedy/fixture/val_10000/seed_0/manifest.json": "528c93754a173b6baf2c2990d960f7d1930d8730c24edb19c36a7168f54cee86",
     "harp/greedy/fixture/val_10000/seed_0/metrics/baseline.json": "d412a7d7d90e1cad97c7d3f3d3b8e3b7b1f837249b977f923a78657831f920d1",
     "harp/greedy/fixture/val_10000/seed_0/metrics/history.jsonl": "c383f873ecf8514d3f78fc89263c1d7b583cbd82db90955d100a681dfdd47ba6",

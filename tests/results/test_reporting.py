@@ -57,7 +57,7 @@ class ReportingTests(unittest.TestCase):
         store.save_config(config)
         store.save_manifest(manifest)
         store.save_baseline({"validation_accuracy": 0.4, "test_accuracy": 0.5})
-        self.assertEqual(store.load_config(), config)
+        self.assertEqual(store.load_config(), {**config, "layout_version": 2})
         self.assertEqual(store.load_manifest(), manifest)
         self.assertEqual(store.load_baseline(), {"validation_accuracy": 0.4, "test_accuracy": 0.5})
         with self.assertRaises(ValueError):

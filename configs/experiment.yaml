@@ -31,8 +31,9 @@ epochs: 20
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
-# Runs go to results/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/.
-output_dir: results
+# Runs go to results_v2/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/.
+# Folders under results/ were written by older code and are not resumed.
+output_dir: results_v2
 max_feedback_chars: 24000
 train_examples: 1000
 train_sampling: per_epoch

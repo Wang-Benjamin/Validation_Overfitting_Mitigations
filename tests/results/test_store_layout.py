@@ -19,6 +19,20 @@ class RunLayoutTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_old_run_folders_are_refused_and_new_ones_resume(self):
+        old = self.root / "old_run"
+        old.mkdir()
+        (old / "config.json").write_text('{"dataset": "harp", "seed": 0}\n')
+        with self.assertRaisesRegex(ValueError, "older version of this code.*results_v2"):
+            RunStore(old).save_config({"dataset": "harp", "seed": 0})
+
+        store = RunStore(self.root / "new_run")
+        store.save_config({"dataset": "harp", "seed": 0})
+        self.assertEqual(store.load_config(), {"dataset": "harp", "layout_version": 2, "seed": 0})
+        store.save_config({"dataset": "harp", "seed": 0})
+        with self.assertRaisesRegex(ValueError, "Existing artifact differs"):
+            store.save_config({"dataset": "harp", "seed": 1})
+
     def test_run_directory_and_summary_paths(self):
         self.assertEqual(
             run_directory("results", "qwen", "harp", 2, 0.25),

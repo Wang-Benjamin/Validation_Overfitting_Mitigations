@@ -17,6 +17,11 @@ results/*
 results/*/*
 !results/*/dataset_info.json
 !results/summary/**
+results_v2/*
+!results_v2/*/
+results_v2/*/*
+!results_v2/*/dataset_info.json
+!results_v2/summary/**
 pilots/
 runs_smoke/
 *.tgz
