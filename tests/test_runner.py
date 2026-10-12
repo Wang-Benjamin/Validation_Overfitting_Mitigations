@@ -16,12 +16,15 @@ from validation_overfitting.runner import (
 )
 
 
-def _example(split: str, index: int, answer: str = "A") -> Example:
+RIGHT, WRONG = "\\boxed{1}", "\\boxed{2}"
+
+
+def _example(split: str, index: int, answer: str = "1") -> Example:
     return Example(
         id=f"{split}-{index}",
-        domain="mmlu_pro",
-        task=f"{split}-{index}: choose A or B",
-        grading_payload={"answer": answer, "options_count": 2},
+        domain="harp",
+        task=f"{split}-{index}: compute the answer",
+        grading_payload={"format": "expression", "answer": f"${answer}$"},
         category="fixture",
     )
 
@@ -33,10 +36,10 @@ class FakeSolver:
     def solve(self, task: str, skill: str, domain: str) -> str:
         self.calls.append((task, skill, domain))
         if task.startswith("validation"):
-            return "A" if skill == "improved" else "B"
+            return RIGHT if skill == "improved" else WRONG
         if task.startswith("test"):
-            return "A" if task.startswith("test-0") else "B"
-        return "B"
+            return RIGHT if task.startswith("test-0") else WRONG
+        return WRONG
 
 
 class FakeProposer:
@@ -53,7 +56,7 @@ class FakeProposer:
 class RunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.bundle = DatasetBundle(
-            name="mmlu_pro",
+            name="harp",
             train=(_example("train", 0), _example("train", 1)),
             validation=(_example("validation", 0), _example("validation", 1)),
             test=(_example("test", 0), _example("test", 1)),
@@ -90,7 +93,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_sampled_training_split_feeds_only_the_sample(self) -> None:
         bundle = DatasetBundle(
-            name="mmlu_pro",
+            name="harp",
             train=tuple(_example("train", index) for index in range(6)),
             validation=self.bundle.validation,
             test=self.bundle.test,
@@ -102,7 +105,7 @@ class RunnerTests(unittest.TestCase):
             solver = FakeSolver()
             proposer = FakeProposer()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0, validation_fraction=1.0,
+                model="fixture", dataset="harp", seed=0, validation_fraction=1.0,
                 epochs=2, candidate_count=2, train_examples=2, train_sampling="per_epoch",
             )
             run_experiment(bundle, solver=solver, proposer=proposer, store=store, spec=spec)
@@ -127,7 +130,7 @@ class RunnerTests(unittest.TestCase):
     def test_full_split_runs_keep_their_manifest_shape(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             store = RunStore(Path(temp) / "run")
-            spec = RunSpec(model="fixture", dataset="mmlu_pro", seed=0, validation_fraction=1.0,
+            spec = RunSpec(model="fixture", dataset="harp", seed=0, validation_fraction=1.0,
                            epochs=1, candidate_count=2)
             run_experiment(self.bundle, solver=FakeSolver(), proposer=FakeProposer(), store=store, spec=spec)
             self.assertNotIn("train_sampling", store.load_manifest())
@@ -160,7 +163,7 @@ class RunnerTests(unittest.TestCase):
             solver = FakeSolver()
             proposer = FakeProposer()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0,
+                model="fixture", dataset="harp", seed=0,
                 validation_fraction=1.0, epochs=2, candidate_count=2,
             )
             result = run_experiment(
@@ -202,7 +205,7 @@ class RunnerTests(unittest.TestCase):
                 proposer=NoGainProposer(),
                 store=store,
                 spec=RunSpec(
-                    model="fixture", dataset="mmlu_pro", seed=0,
+                    model="fixture", dataset="harp", seed=0,
                     validation_fraction=1.0, epochs=1, candidate_count=1,
                 ),
             )
@@ -213,7 +216,7 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             config = ExperimentConfig(
                 models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
-                datasets=(DatasetConfig(name="mmlu_pro"),),
+                datasets=(DatasetConfig(name="harp"),),
                 epochs=1,
                 seeds=(0,),
                 validation_fractions=(1.0,),
@@ -228,14 +231,14 @@ class RunnerTests(unittest.TestCase):
             ):
                 results = run_configured(config, plot=False)
             self.assertEqual(len(results), 1)
-            self.assertEqual(results[0]["dataset"], "mmlu_pro")
+            self.assertEqual(results[0]["dataset"], "harp")
             store = RunStore(results[0]["run_dir"])
             self.assertEqual(store.last_completed_epoch(), 1)
-            self.assertEqual(store.load_manifest()["dataset"], "mmlu_pro")
+            self.assertEqual(store.load_manifest()["dataset"], "harp")
 
     def test_cli_records_training_sample_and_keeps_existing_runs_resumable(self) -> None:
         bundle = DatasetBundle(
-            name="mmlu_pro",
+            name="harp",
             train=tuple(_example("train", index) for index in range(6)),
             validation=self.bundle.validation,
             test=self.bundle.test,
@@ -252,7 +255,7 @@ class RunnerTests(unittest.TestCase):
             def config(**extra):
                 return ExperimentConfig(
                     models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
-                    datasets=(DatasetConfig(name="mmlu_pro"),),
+                    datasets=(DatasetConfig(name="harp"),),
                     epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
                     output_dir=temp, **extra,
                 )
@@ -270,7 +273,7 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             sampled_config = ExperimentConfig(
                 models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
-                datasets=(DatasetConfig(name="mmlu_pro"),),
+                datasets=(DatasetConfig(name="harp"),),
                 epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
                 output_dir=temp, train_examples=2,
             )
@@ -282,7 +285,7 @@ class RunnerTests(unittest.TestCase):
     def test_estimate_counts_solver_calls_without_model(self) -> None:
         config = ExperimentConfig(
             models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
-            datasets=(DatasetConfig(name="mmlu_pro"),),
+            datasets=(DatasetConfig(name="harp"),),
             epochs=2,
             seeds=(0,),
             validation_fractions=(1.0,),
@@ -301,7 +304,7 @@ class RunnerTests(unittest.TestCase):
             store = RunStore(temp)
             solver = FakeSolver()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0,
+                model="fixture", dataset="harp", seed=0,
                 validation_fraction=1.0, epochs=1, candidate_count=1,
             )
 
@@ -337,7 +340,7 @@ class RunnerTests(unittest.TestCase):
             solver = FakeSolver()
             proposer = FakeProposer()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0,
+                model="fixture", dataset="harp", seed=0,
                 validation_fraction=1.0, epochs=1, candidate_count=2,
             )
             original_append = store.append_event
@@ -397,7 +400,7 @@ class RunnerTests(unittest.TestCase):
             solver = FakeSolver()
             proposer = FakeProposer()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0,
+                model="fixture", dataset="harp", seed=0,
                 validation_fraction=1.0, epochs=1, candidate_count=2,
             )
             original_append = store.append_event
@@ -437,7 +440,7 @@ class RunnerTests(unittest.TestCase):
             store = RunStore(temp)
             solver = FakeSolver()
             spec = RunSpec(
-                model="fixture", dataset="mmlu_pro", seed=0,
+                model="fixture", dataset="harp", seed=0,
                 validation_fraction=1.0, epochs=1, candidate_count=2,
             )
 

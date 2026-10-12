@@ -1,6 +1,6 @@
 """Byte-level regression check for every file a configured run writes.
 
-Two small MMLU-Pro-style runs (validation fractions 0.5 and 1.0) go through
+Two small HARP-style runs (validation fractions 0.5 and 1.0) go through
 ``run_configured`` with fake models: epoch 1 accepts a candidate, epoch 2
 rejects all four. One variant uses the plain solve-then-grade path, the other
 the DSPy evaluation path. The SHA-256 of each written file must match
@@ -61,7 +61,7 @@ class FakeDSPySkillSolver:
 
 def _bundle() -> DatasetBundle:
     return DatasetBundle(
-        name="mmlu_pro",
+        name="harp",
         train=tuple(_example("train", index) for index in range(4)),
         validation=tuple(_example("validation", index) for index in range(4)),
         test=(_example("test", 0), _example("test", 1)),
@@ -73,7 +73,7 @@ def _bundle() -> DatasetBundle:
 def _config(output_dir: str) -> ExperimentConfig:
     return ExperimentConfig(
         models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
-        datasets=(DatasetConfig(name="mmlu_pro"),),
+        datasets=(DatasetConfig(name="harp"),),
         epochs=2,
         seeds=(0,),
         validation_fractions=(0.5, 1.0),
