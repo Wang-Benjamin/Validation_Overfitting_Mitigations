@@ -174,7 +174,7 @@ class DatasetAdapterTests(unittest.TestCase):
 class GraderTests(unittest.TestCase):
     def test_docker_preflight_requires_local_image_before_model_calls(self):
         grader = DockerBigCodeBenchGrader("grader@sha256:" + "a" * 64)
-        with patch("validation_overfitting.graders.shutil.which", return_value=None):
+        with patch("validation_overfitting.datasets.bigcodebench.shutil.which", return_value=None):
             with self.assertRaisesRegex(GraderExecutionError, "Docker executable"):
                 grader.preflight()
 
@@ -184,8 +184,8 @@ class GraderTests(unittest.TestCase):
             stdout = ""
 
         with (
-            patch("validation_overfitting.graders.shutil.which", return_value="/usr/bin/docker"),
-            patch("validation_overfitting.graders.subprocess.run", return_value=MissingImage()) as run,
+            patch("validation_overfitting.datasets.bigcodebench.shutil.which", return_value="/usr/bin/docker"),
+            patch("validation_overfitting.datasets.bigcodebench.subprocess.run", return_value=MissingImage()) as run,
         ):
             with self.assertRaisesRegex(GraderExecutionError, "image is unavailable"):
                 grader.preflight()
@@ -266,7 +266,7 @@ class GraderTests(unittest.TestCase):
 
             return Completed()
 
-        with patch("validation_overfitting.graders.subprocess.run", side_effect=fake_run):
+        with patch("validation_overfitting.datasets.bigcodebench.subprocess.run", side_effect=fake_run):
             results = grade_many(examples, ["```python\ndef task_func():\n    return 1\n```"], code_grader=grader)
         self.assertTrue(results[0].correct)
         self.assertEqual(results[0].details["test_details"], [True])

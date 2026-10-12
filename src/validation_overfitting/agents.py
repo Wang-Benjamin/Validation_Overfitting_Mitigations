@@ -15,6 +15,9 @@ import json
 from contextlib import nullcontext
 from typing import Any, Callable, Mapping, Sequence
 
+from .datasets.bigcodebench import INSTRUCTION as _BIGCODE_INSTRUCTION
+from .datasets.math import INSTRUCTION as _MATH_INSTRUCTION
+from .datasets.mmlu_pro import INSTRUCTION as _MMLU_INSTRUCTION
 from .progress import progress
 
 
@@ -60,13 +63,9 @@ _PROPOSAL_INSTRUCTIONS = (
 )
 
 _DOMAIN_INSTRUCTIONS = {
-    "math": "Solve the problem and put the final answer in \\boxed{...}.",
-    "coding": (
-        "Return a self-contained Python script defining task_func with the "
-        "parameters required by the task and any needed imports. Output code "
-        "only, without Markdown fences."
-    ),
-    "reasoning": "Return exactly one uppercase answer-option letter.",
+    "math": _MATH_INSTRUCTION,
+    "coding": _BIGCODE_INSTRUCTION,
+    "reasoning": _MMLU_INSTRUCTION,
 }
 
 _DOMAIN_ALIASES = {
