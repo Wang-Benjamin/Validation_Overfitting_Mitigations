@@ -24,7 +24,7 @@ class SolverTests(unittest.TestCase):
             return {"answer": " C "}
 
         solver = Solver(predictor=fake_predictor)
-        self.assertEqual(solver.solve("Question with its answer options", "", "mmlu_pro"), "C")
+        self.assertEqual(solver.solve("Question with its answer options", "", "harp"), "C")
         self.assertEqual(len(calls), 1)
         self.assertEqual(list(calls[0]), ["task", "skill_document", "domain_instructions"])
         self.assertEqual(calls[0]["task"], "Question with its answer options")
@@ -80,11 +80,11 @@ class SolverTests(unittest.TestCase):
         with patch.dict(sys.modules, {"dspy": fake_dspy}):
             solver = Solver(lm=lm)
             self.assertTrue(solver.supports_dspy_evaluation)
-            program = solver.program_for("skill text", "mmlu_pro")
+            program = solver.program_for("skill text", "harp")
             self.assertIsInstance(program, FakeModule)
-            self.assertIs(program, solver.program_for("skill text", "mmlu_pro"))
+            self.assertIs(program, solver.program_for("skill text", "harp"))
             self.assertEqual(program(task="Question? Options A/B").answer, "A")
-            self.assertEqual(solver.solve("Second question", "skill text", "mmlu_pro"), "A")
+            self.assertEqual(solver.solve("Second question", "skill text", "harp"), "A")
         self.assertEqual(
             signatures, ["task, skill_document, domain_instructions -> answer"]
         )
@@ -97,7 +97,7 @@ class SolverTests(unittest.TestCase):
         solver = Solver(predictor=lambda **kwargs: {"answer": "A"})
         self.assertFalse(solver.supports_dspy_evaluation)
         with self.assertRaisesRegex(RuntimeError, "not a DSPy program"):
-            solver.program_for("", "mmlu_pro")
+            solver.program_for("", "harp")
 
 
 class ProposerTests(unittest.TestCase):

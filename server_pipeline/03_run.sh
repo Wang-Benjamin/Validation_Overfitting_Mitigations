@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Run (or resume) one experiment in the background against the local vLLM server.
 # Usage: bash server_pipeline/03_run.sh [dataset] [seed] [validation_fraction]
-#   e.g. bash server_pipeline/03_run.sh math 0 1.0
+#   e.g. bash server_pipeline/03_run.sh harp 0 1.0
 # Env: VO_NUM_THREADS (default 16) model calls in flight; CONFIG (default configs/experiment.yaml).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
 
-DATASET="${1:-math}"
+DATASET="${1:-harp}"
 SEED="${2:-0}"
 FRACTION="${3:-1.0}"
 export VO_NUM_THREADS="${VO_NUM_THREADS:-16}"

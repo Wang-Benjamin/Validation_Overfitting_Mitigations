@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
-
-if TYPE_CHECKING:
-    from ..datasets.base import Example
+from typing import Any, Mapping
 
 
 class GraderExecutionError(RuntimeError):
@@ -17,7 +14,3 @@ class GraderExecutionError(RuntimeError):
 class GradeResult:
     correct: bool
     details: Mapping[str, Any] = field(default_factory=dict)
-
-
-class CodeGrader(Protocol):
-    def grade_many(self, examples: Sequence[Example], predictions: Sequence[str]) -> list[GradeResult]: ...

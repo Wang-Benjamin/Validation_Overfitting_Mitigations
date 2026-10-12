@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol, Sequence
+from typing import Any, Protocol
 
-from .data import DatasetBundle, Example
+from .data import DatasetBundle
 from .datasets.splits import _ids_hash, training_subset, validation_subset
 from .evaluation.evaluate import _evaluate
 from .progress import progress
@@ -54,25 +54,6 @@ def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:
     return texts
 
 
-def _training_feedback_records(
-    examples: Sequence[Example], records: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Reveal coding tests only after the training answer has been graded."""
-
-    if len(examples) != len(records):
-        raise ValueError("Training examples and graded records have different lengths")
-    feedback: list[dict[str, Any]] = []
-    for example, record in zip(examples, records, strict=True):
-        enriched = dict(record)
-        if example.domain == "bigcodebench":
-            test_cases = example.grading_payload.get("test")
-            if not isinstance(test_cases, str) or not test_cases:
-                raise ValueError(f"BigCodeBench training example {example.id} lacks test cases")
-            enriched["details"] = {**record["details"], "test_cases": test_cases}
-        feedback.append(enriched)
-    return feedback
-
-
 def _completed_epochs(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(
         (event for event in history if event.get("record_type") == "epoch"),
@@ -87,7 +68,6 @@ def run_experiment(
     proposer: ProposerProtocol,
     store: RunStore,
     spec: RunSpec,
-    code_grader: Any = None,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -195,10 +175,10 @@ def run_experiment(
             "with an empty skill"
         )
         val_accuracy, val_records = _evaluate(
-            selected_val, solver=solver, skill=current_skill, code_grader=code_grader
+            selected_val, solver=solver, skill=current_skill
         )
         test_accuracy, test_records = _evaluate(
-            bundle.test, solver=solver, skill=current_skill, code_grader=code_grader
+            bundle.test, solver=solver, skill=current_skill
         )
         store.save_predictions("validation", 0, val_records)
         store.save_predictions("test", 0, test_records)
@@ -251,13 +231,12 @@ def run_experiment(
             f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
         )
         train_accuracy, train_records = _evaluate(
-            epoch_train, solver=solver, skill=current_skill, code_grader=code_grader
+            epoch_train, solver=solver, skill=current_skill
         )
         progress(
             f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
             f"then writing {spec.candidate_count} candidate skills"
         )
-        train_records = _training_feedback_records(epoch_train, train_records)
         store.save_predictions("train", epoch, train_records, attempt=attempt)
         candidates = _candidate_texts(
             proposer.propose(current_skill, train_records, spec.candidate_count, bundle.name),
@@ -271,7 +250,7 @@ def run_experiment(
                 f"on {len(selected_val)} validation problems"
             )
             candidate_score, candidate_records = _evaluate(
-                selected_val, solver=solver, skill=candidate_skill, code_grader=code_grader
+                selected_val, solver=solver, skill=candidate_skill
             )
             progress(
                 f"epoch {epoch}: candidate {index + 1} validation {candidate_score:.2%} "
@@ -298,7 +277,7 @@ def run_experiment(
                 f"scoring {len(bundle.test)} test problems"
             )
             next_test_accuracy, test_records = _evaluate(
-                bundle.test, solver=solver, skill=candidate_skill, code_grader=code_grader
+                bundle.test, solver=solver, skill=candidate_skill
             )
             skill_version += 1
             store.save_skill(skill_version, candidate_skill, attempt=attempt)

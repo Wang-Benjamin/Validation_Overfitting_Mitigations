@@ -16,7 +16,12 @@ import yaml
 from validation_overfitting.config import DatasetConfig
 from validation_overfitting.datasets import load_dataset_bundle
 from validation_overfitting.datasets.base import Example
-from validation_overfitting.datasets.harp import HARP_RAW_SHA256, HARP_RAW_URL, harp_reference_check
+from validation_overfitting.datasets.harp import (
+    HARP_RAW_SHA256,
+    HARP_RAW_URL,
+    extract_last_boxed,
+    harp_reference_check,
+)
 from validation_overfitting.datasets.hub import download_pinned
 from validation_overfitting.datasets.splits import _stratified_fixed_test_70_15_15
 from validation_overfitting.evaluation.grading import grade
@@ -131,6 +136,21 @@ class HarpLoadingTests(unittest.TestCase):
 
 
 class HarpGradingTests(unittest.TestCase):
+    def test_nested_box_extraction(self):
+        self.assertEqual(extract_last_boxed(r"First \boxed{0}, then \boxed{\frac{1}{2}}"), r"\frac{1}{2}")
+
+    def test_unbraced_box_extraction(self):
+        # Two MATH training solutions (algebra/train/888 and 1011) write \boxed 2 without braces.
+        self.assertEqual(extract_last_boxed(r"our answer is $\boxed 2$."), "2")
+        self.assertEqual(extract_last_boxed(r"so $x^2 + y^2 = \boxed 9$."), "9")
+        self.assertEqual(extract_last_boxed(r"$\boxed 3$ and later $\boxed{\frac{1}{4}}$"), r"\frac{1}{4}")
+        self.assertEqual(extract_last_boxed(r"$\boxed{1}$ then $\boxed 7$"), "7")
+        self.assertEqual(extract_last_boxed(r"\fbox {5}"), "5")
+        self.assertIsNone(extract_last_boxed(r"\boxedx 5"))
+        self.assertIsNone(extract_last_boxed("no answer here"))
+        self.assertTrue(grade(_expression("$9$"), r"so $x^2 + y^2 = \boxed 9$.").correct)
+        self.assertFalse(grade(_expression("$9$"), r"The answer is \boxed{8}.").correct)
+
     def test_integers(self):
         self.assertTrue(grade(_expression("$12$"), "So the answer is $\\boxed{12}$.").correct)
         self.assertFalse(grade(_expression("$12$"), "$\\boxed{13}$").correct)
@@ -202,13 +222,14 @@ class HarpConfigTests(unittest.TestCase):
         self.assertEqual(config.stratify_by, ("level", "subject"))
         self.assertEqual(
             config.loader_options(),
-            {"bigcode_version": "v0.1.4", "split_seed": 3, "source_url": "https://example.org/x.zip", "sha256": "a" * 64},
+            {"split_seed": 3, "source_url": "https://example.org/x.zip", "sha256": "a" * 64},
         )
         for bad in (
-            {"name": "harp", "revision": "main"},
             {"name": "harp", "source_url": "https://example.org/x.zip"},
             {"name": "harp", "stratify_by": ["subject"]},
-            {"name": "mmlu_pro", "split_seed": 1},
+            {"name": "harp", "split": "random"},
+            {"name": "harp", "split_seed": True},
+            {"name": "mmlu_pro"},
             {"name": "math"},
         ):
             with self.assertRaises(ValueError):

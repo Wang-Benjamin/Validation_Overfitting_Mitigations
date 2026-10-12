@@ -54,8 +54,8 @@ bash server_pipeline/02_start_vllm.sh
 #    Drag the backup from your computer into the repo folder in VS Code, then:
 bash server_pipeline/06_restore.sh runs_train1000_XXXXXXXX_XXXXZ.tgz
 
-# 4. Start the experiment (MATH, seed 0, full validation set)
-bash server_pipeline/03_run.sh math 0 1.0
+# 4. Start the experiment (HARP, seed 0, full validation set)
+bash server_pipeline/03_run.sh harp 0 1.0
 
 # 5. Check progress at any time
 bash server_pipeline/04_status.sh
@@ -91,7 +91,6 @@ train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample e
 - **Qwen runs with thinking disabled.** This is plain `Qwen/Qwen3-4B` with thinking turned off by the `qwen3_no_think.jinja` template. The group config originally named `Qwen3-4B-Thinking-2507`; results from the two are not comparable.
 - **Training-set sampling.** MATH ships 7,500 training problems. Deduplication leaves 7,498 (one problem also appears in the test set, one is repeated within training). Of these, 1,125 become the validation set and the remaining 6,373 are the training set. Each epoch draws 1,000 of those 6,373 at random, seeded by the seed and the epoch number, so the sample is reproducible. The validation set (1,125) and test set (the official 5,000) never change.
 - **These settings are recorded** in each run's `config.json` and `manifest.json` and cannot change mid-run. After changing `epochs`, `train_examples` or `max_feedback_chars`, use a new `output_dir`; otherwise the program stops with `Existing artifact differs`.
-- The config also lists `bigcodebench`, which needs Docker and cannot run on this server. Always name the dataset when running (`03_run.sh math ...`).
 
 **Results so far** (Qwen3-4B, MATH, seed 0, validation fraction 1.0, no skill):
 
@@ -170,7 +169,7 @@ To keep results in git, commit only the summaries (`baseline.json`, `history.jso
 | `MAX_MODEL_LEN=32768` | `02_start_vllm.sh` (can override) | vLLM's maximum request length. Use 24576 if 32768 does not fit in GPU memory |
 | `CONFIG`, `MODEL_NAME` | all scripts (can override) | Default to `configs/experiment.yaml` and `qwen` |
 
-Example: `VO_NUM_THREADS=32 bash server_pipeline/03_run.sh math 0 1.0`
+Example: `VO_NUM_THREADS=32 bash server_pipeline/03_run.sh harp 0 1.0`
 
 ---
 

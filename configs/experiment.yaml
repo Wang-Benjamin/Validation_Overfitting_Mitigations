@@ -26,15 +26,6 @@ datasets:
     stratify_by: [level, subject]
     # The test split depends only on split_seed; train/validation follow each run seed.
     split_seed: 0
-  - name: bigcodebench
-    bigcode_version: v0.1.4
-    # Supply a pinned, reviewed Docker image or image digest before code runs.
-    code_grader_image: null
-    code_grader_timeout_seconds: 7200
-    code_grader_parallel: 4
-    code_grader_memory: 16g
-    code_grader_cpus: 4
-  - name: mmlu_pro
 
 epochs: 20
 seeds: [0, 1, 2]

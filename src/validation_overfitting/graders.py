@@ -1,27 +1,13 @@
-"""Compatibility shim; graders now live with their datasets.
+"""Compatibility shim; grading now lives in :mod:`validation_overfitting.evaluation.grading`.
 
-Batch grading is in :mod:`validation_overfitting.evaluation.grading`, result
-types in :mod:`validation_overfitting.evaluation.types`, and each dataset's
-grader in its module under :mod:`validation_overfitting.datasets`.
+Result types are in :mod:`validation_overfitting.evaluation.types` and the
+HARP grader in :mod:`validation_overfitting.datasets.harp`.
 """
 
 from __future__ import annotations
 
-from .datasets.bigcodebench import DockerBigCodeBenchGrader, strip_code_fence
 from .datasets.harp import extract_last_boxed
-from .datasets.mmlu_pro import _extract_choice, _grade_mmlu
 from .evaluation.grading import grade, grade_many
-from .evaluation.types import CodeGrader, GradeResult, GraderExecutionError
+from .evaluation.types import GradeResult, GraderExecutionError
 
-__all__ = [
-    "CodeGrader",
-    "DockerBigCodeBenchGrader",
-    "GradeResult",
-    "GraderExecutionError",
-    "extract_last_boxed",
-    "grade",
-    "grade_many",
-    "strip_code_fence",
-    "_extract_choice",
-    "_grade_mmlu",
-]
+__all__ = ["GradeResult", "GraderExecutionError", "extract_last_boxed", "grade", "grade_many"]

@@ -23,7 +23,7 @@ import re
 from typing import Any, Mapping, Sequence
 import zipfile
 
-from ..evaluation.types import CodeGrader, GradeResult, GraderExecutionError
+from ..evaluation.types import GradeResult, GraderExecutionError
 from ..utils.hashing import _stable_hash
 from .base import DatasetBundle, Example
 from .harp_reference import harp_reference_check
@@ -207,15 +207,11 @@ class HarpDataset:
 
     name = "harp"
     instruction = INSTRUCTION
-    # Pinned by source URL and SHA-256 rather than a Hugging Face revision.
-    repo = None
-    default_revision = None
 
     def load(
         self,
         seed: int,
         *,
-        revision: str | None,
         rows_by_split: Mapping[str, Any] | None = None,
         source_url: str = HARP_RAW_URL,
         sha256: str = HARP_RAW_SHA256,
@@ -240,7 +236,7 @@ class HarpDataset:
             train=train,
             validation=validation,
             test=test,
-            revision=revision or sha256,
+            revision="fixture" if rows_by_split is not None else sha256,
             seed=seed,
             metadata={
                 "source_url": source_url,
@@ -269,8 +265,6 @@ class HarpDataset:
         self,
         examples: Sequence[Example],
         predictions: Sequence[str],
-        *,
-        code_grader: CodeGrader | None = None,
     ) -> list[GradeResult]:
         return [_grade_harp(example, prediction) for example, prediction in zip(examples, predictions)]
 

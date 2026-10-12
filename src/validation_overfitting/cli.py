@@ -11,7 +11,6 @@ from typing import Any, Iterable
 from .agents import SkillProposer, Solver, make_dspy_lm
 from .config import DatasetConfig, ExperimentConfig, ModelConfig, load_config
 from .data import load_dataset_bundle
-from .graders import DockerBigCodeBenchGrader
 from .reporting import (
     RunStore,
     generate_comparison_plots,
@@ -82,33 +81,16 @@ def run_configured(
         if "REPLACE_WITH_" in model.model:
             raise ValueError(f"Configure a real model ID for {model.name!r}")
         model.resolved_api_base()
-    for dataset in datasets:
-        if dataset.name == "bigcodebench" and not dataset.code_grader_image:
-            raise ValueError("BigCodeBench requires code_grader_image in the config")
 
     output_root = Path(config.output_dir)
     results: list[dict[str, Any]] = []
     for dataset_config in datasets:
         if dataset_config.name == "harp" and importlib.util.find_spec("math_verify") is None:
             raise RuntimeError("HARP requires math-verify; install project dependencies before model calls")
-        code_grader = (
-            DockerBigCodeBenchGrader(
-                dataset_config.code_grader_image,
-                timeout_seconds=dataset_config.code_grader_timeout_seconds,
-                parallel=dataset_config.code_grader_parallel,
-                memory=dataset_config.code_grader_memory,
-                cpus=dataset_config.code_grader_cpus,
-            )
-            if dataset_config.name == "bigcodebench"
-            else None
-        )
-        if code_grader is not None:
-            code_grader.preflight()
         for seed in chosen_seeds:
             bundle = load_dataset_bundle(
                 dataset_config.name,
                 seed,
-                revision=dataset_config.revision,
                 **dataset_config.loader_options(),
             )
             for model in models:
@@ -164,7 +146,6 @@ def run_configured(
                             train_examples=config.train_examples,
                             train_sampling=config.train_sampling,
                         ),
-                        code_grader=code_grader,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)
@@ -209,7 +190,6 @@ def estimate_configured(
             bundle = load_dataset_bundle(
                 dataset_config.name,
                 seed,
-                revision=dataset_config.revision,
                 **dataset_config.loader_options(),
             )
             for fraction in fractions:

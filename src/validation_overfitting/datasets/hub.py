@@ -1,4 +1,4 @@
-"""Pinned source access: Hugging Face revisions and loaders, verified downloads, required-field checks."""
+"""Pinned source access: verified downloads and required-field checks."""
 
 from __future__ import annotations
 
@@ -14,27 +14,6 @@ import urllib.request
 
 
 DEFAULT_CACHE_DIR = Path("~/.cache/validation_overfitting")
-
-
-def _resolve_revision(repo: str, revision: str | None) -> str:
-    if revision and re.fullmatch(r"[0-9a-f]{40}", revision):
-        return revision
-    try:
-        from huggingface_hub import HfApi
-    except ImportError as exc:
-        raise RuntimeError("install huggingface_hub to resolve dataset revisions") from exc
-    info = HfApi().dataset_info(repo, revision=revision)
-    if not info.sha:
-        raise RuntimeError(f"could not resolve a commit SHA for {repo}")
-    return info.sha
-
-
-def _hf_loader():
-    try:
-        from datasets import load_dataset
-    except ImportError as exc:
-        raise RuntimeError("install datasets to load Hugging Face datasets") from exc
-    return load_dataset
 
 
 def _required_text(row: Mapping[str, Any], key: str) -> str:

@@ -51,4 +51,4 @@ content = json.load(sys.stdin)["choices"][0]["message"]["content"]
 print("model says:", repr(content))
 sys.exit("thinking mode is ON (reply contains <think>); check the template" if "<think>" in content else 0)
 '
-echo "OK. Next: bash server_pipeline/03_run.sh math 0 1.0"
+echo "OK. Next: bash server_pipeline/03_run.sh harp 0 1.0"

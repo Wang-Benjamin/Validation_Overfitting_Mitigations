@@ -1,10 +1,9 @@
-"""Evaluate a skill on a split: DSPy evaluation for per-example graders, batched grading otherwise.
+"""Evaluate a skill on a split: DSPy evaluation for live solvers, solve-then-grade otherwise.
 
-For HARP and MMLU-Pro the skill and domain are bound in the solver program.
-Only ``task`` is marked as a DSPy input; reference answers and grader data
-remain private to the metric. BigCodeBench, and solvers without DSPy
-programs, solve every task first and then grade the batch, so coding tasks
-reach the Docker grader in one call.
+For live solvers the skill and domain are bound in the solver program. Only
+``task`` is marked as a DSPy input; reference answers and grader data remain
+private to the metric. Solvers without DSPy programs (injected predictors and
+test fakes) solve every task first and then grade the batch.
 """
 
 from __future__ import annotations
@@ -40,8 +39,8 @@ def evaluate_with_dspy(
     if not examples:
         raise ValueError("Cannot evaluate an empty split")
     domains = {example.domain for example in examples}
-    if len(domains) != 1 or next(iter(domains)) not in {"harp", "mmlu_pro"}:
-        raise ValueError("DSPy evaluation requires one HARP or MMLU-Pro domain")
+    if len(domains) != 1 or next(iter(domains)) not in {"harp"}:
+        raise ValueError("DSPy evaluation requires one HARP domain")
     domain = next(iter(domains))
 
     try:
@@ -116,19 +115,18 @@ def _evaluate(
     *,
     solver: SolverProtocol,
     skill: str,
-    code_grader: Any = None,
 ) -> tuple[float, list[dict[str, Any]]]:
     if not examples:
         raise ValueError("Cannot evaluate an empty split")
     domains = {example.domain for example in examples}
     if (
         len(domains) == 1
-        and next(iter(domains)) in {"harp", "mmlu_pro"}
+        and next(iter(domains)) in {"harp"}
         and getattr(solver, "supports_dspy_evaluation", False)
     ):
         return evaluate_with_dspy(examples, solver=solver, skill=skill)
     predictions = [solver.solve(example.task, skill, example.domain) for example in examples]
-    grades: list[GradeResult] = grade_many(examples, predictions, code_grader=code_grader)
+    grades: list[GradeResult] = grade_many(examples, predictions)
     if len(grades) != len(examples):
         raise RuntimeError("Grader returned the wrong number of results")
     records = [

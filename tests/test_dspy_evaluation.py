@@ -103,7 +103,7 @@ class DSPyEvaluationTests(unittest.TestCase):
         self.assertEqual(FakeDSPyEvaluate.options[0]["num_threads"], 1)
         self.assertTrue(all(ex.input_names == ("task",) for ex in FakeDSPyEvaluate.options[0]["devset"]))
 
-    def test_harp_also_uses_dspy_path_and_preserves_grader_details(self):
+    def test_dspy_path_preserves_grader_details(self):
         examples = [_question(0, "harp")]
         solver = FakeDSPySolver({"question-0": "\\boxed{1}"})
         with patch(
@@ -126,37 +126,6 @@ class DSPyEvaluationTests(unittest.TestCase):
         FakeDSPyEvaluate.suppress_metric = True
         with self.assertRaisesRegex(RuntimeError, "did not complete grading"):
             _evaluate(examples, solver=solver, skill="")
-
-    def test_bigcodebench_keeps_one_batch_grading_call(self):
-        examples = [
-            Example(id=f"code-{index}", domain="bigcodebench", task=f"code task {index}", grading_payload={})
-            for index in range(2)
-        ]
-
-        class CodeSolver:
-            supports_dspy_evaluation = True
-
-            def solve(self, task, skill, domain):
-                return f"code for {task}"
-
-            def program_for(self, skill, domain):
-                raise AssertionError("coding must use the batched grader path")
-
-        class CodeGrader:
-            def __init__(self):
-                self.calls = []
-
-            def grade_many(self, cases, predictions):
-                self.calls.append((cases, predictions))
-                return [GradeResult(True, {"grader": "fixture-code"}) for _ in cases]
-
-        grader = CodeGrader()
-        score, records = _evaluate(examples, solver=CodeSolver(), skill="", code_grader=grader)
-        self.assertEqual(score, 1.0)
-        self.assertEqual(len(grader.calls), 1)
-        self.assertEqual(grader.calls[0][1], ["code for code task 0", "code for code task 1"])
-        self.assertEqual([record["details"]["grader"] for record in records], ["fixture-code"] * 2)
-
 
 if __name__ == "__main__":
     unittest.main()

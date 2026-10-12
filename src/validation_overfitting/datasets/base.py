@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 from ..utils.hashing import _stable_hash
 
 if TYPE_CHECKING:
-    from ..evaluation.types import CodeGrader, GradeResult
+    from ..evaluation.types import GradeResult
 
 
 @dataclass(frozen=True)
@@ -74,10 +74,10 @@ class Dataset(Protocol):
     """One benchmark: how to load disjoint splits and how to grade answers.
 
     ``instruction`` is the answer-format instruction given to the solver.
-    ``load`` returns seeded, disjoint splits from the already-pinned source
-    ``revision`` (None when the dataset pins its own source); ``rows_by_split`` replaces the download with in-memory rows
-    for network-free fixtures. Options a dataset does not use are ignored. ``grade`` grades
-    one homogeneous batch and preserves input order.
+    ``load`` returns seeded, disjoint splits from the dataset's pinned source;
+    ``rows_by_split`` replaces the download with in-memory rows for
+    network-free fixtures. ``grade`` grades one homogeneous batch and
+    preserves input order.
     """
 
     name: str
@@ -87,7 +87,6 @@ class Dataset(Protocol):
         self,
         seed: int,
         *,
-        revision: str | None,
         rows_by_split: Mapping[str, Any] | None = None,
         **options: Any,
     ) -> DatasetBundle: ...
@@ -96,6 +95,4 @@ class Dataset(Protocol):
         self,
         examples: Sequence[Example],
         predictions: Sequence[str],
-        *,
-        code_grader: CodeGrader | None = None,
     ) -> list[GradeResult]: ...

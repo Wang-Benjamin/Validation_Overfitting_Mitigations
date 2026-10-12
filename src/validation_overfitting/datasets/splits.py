@@ -15,7 +15,6 @@ import random
 import re
 from typing import Mapping, Sequence
 
-from ..utils.hashing import _stable_hash
 from .base import DatasetBundle, Example
 
 
@@ -23,39 +22,6 @@ def _shuffle(examples: Sequence[Example], seed: int) -> list[Example]:
     shuffled = list(examples)
     random.Random(seed).shuffle(shuffled)
     return shuffled
-
-
-def _random_70_15_15(examples: Sequence[Example], seed: int) -> tuple[tuple[Example, ...], ...]:
-    shuffled = _shuffle(examples, seed)
-    n_train = round(0.70 * len(shuffled))
-    n_val = round(0.15 * len(shuffled))
-    if min(n_train, n_val, len(shuffled) - n_train - n_val) <= 0:
-        raise ValueError("dataset needs enough rows for nonempty 70/15/15 splits")
-    return (tuple(shuffled[:n_train]), tuple(shuffled[n_train:n_train + n_val]), tuple(shuffled[n_train + n_val:]))
-
-
-def _stratified_70_15_15(examples: Sequence[Example], seed: int) -> tuple[tuple[Example, ...], ...]:
-    groups: dict[str, list[Example]] = defaultdict(list)
-    for example in examples:
-        groups[example.category or ""].append(example)
-    ordered = {category: _shuffle(group, _category_seed(seed, category)) for category, group in sorted(groups.items())}
-    total = len(examples)
-    n_train, n_val = round(total * 0.70), round(total * 0.15)
-    if min(n_train, n_val, total - n_train - n_val) <= 0:
-        raise ValueError("dataset needs enough rows for nonempty 70/15/15 splits")
-    train_quotas = _proportional_quotas({k: len(v) for k, v in ordered.items()}, n_train)
-    remaining = {k: len(v) - train_quotas[k] for k, v in ordered.items()}
-    val_quotas = _proportional_quotas(remaining, n_val)
-    train: list[Example] = []
-    validation: list[Example] = []
-    test: list[Example] = []
-    for category, group in ordered.items():
-        train_end = train_quotas[category]
-        val_end = train_end + val_quotas[category]
-        train.extend(group[:train_end])
-        validation.extend(group[train_end:val_end])
-        test.extend(group[val_end:])
-    return tuple(_shuffle(train, seed)), tuple(_shuffle(validation, seed + 1)), tuple(_shuffle(test, seed + 2))
 
 
 def _stratified_fixed_test_70_15_15(
@@ -131,36 +97,6 @@ def _assert_disjoint(bundle: DatasetBundle) -> None:
 
 def _normalize_task(task: str) -> str:
     return re.sub(r"\s+", " ", task).strip()
-
-
-def _deduplicate_examples(examples: Sequence[Example]) -> tuple[list[Example], list[str]]:
-    """Drop exact task duplicates before repartition; reject conflicting labels."""
-
-    by_id: dict[str, Example] = {}
-    by_task: dict[str, Example] = {}
-    unique: list[Example] = []
-    dropped: list[str] = []
-    for example in examples:
-        normalized_task = re.sub(r"\s+", " ", example.task).strip()
-        prior = by_id.get(example.id) or by_task.get(normalized_task)
-        if prior is None:
-            by_id[example.id] = example
-            by_task[normalized_task] = example
-            unique.append(example)
-            continue
-        prior_payload = dict(prior.grading_payload)
-        example_payload = dict(example.grading_payload)
-        if prior.domain == "bigcodebench" and example.domain == "bigcodebench":
-            prior_payload["problem"] = {k: v for k, v in prior_payload["problem"].items() if k != "task_id"}
-            example_payload["problem"] = {k: v for k, v in example_payload["problem"].items() if k != "task_id"}
-        if (
-            prior.task != example.task
-            or prior.category != example.category
-            or _stable_hash(prior_payload) != _stable_hash(example_payload)
-        ):
-            raise ValueError(f"duplicate task or ID has conflicting labels: {prior.id} vs {example.id}")
-        dropped.append(example.id)
-    return unique, dropped
 
 
 def validation_subset(examples: Sequence[Example], fraction: float, seed: int) -> tuple[Example, ...]:

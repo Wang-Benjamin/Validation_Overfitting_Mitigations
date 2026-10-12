@@ -11,9 +11,7 @@ from validation_overfitting.cli import estimate_configured, run_configured
 from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
 from validation_overfitting.data import DatasetBundle, Example
 from validation_overfitting.reporting import RunStore
-from validation_overfitting.runner import (
-    RunSpec, _training_feedback_records, run_experiment, training_subset, validation_subset,
-)
+from validation_overfitting.runner import RunSpec, run_experiment, training_subset, validation_subset
 
 
 RIGHT, WRONG = "\\boxed{1}", "\\boxed{2}"
@@ -146,16 +144,6 @@ class RunnerTests(unittest.TestCase):
                 ExperimentConfig(models=models, datasets=datasets, train_examples=bad)
         with self.assertRaises(ValueError):
             ExperimentConfig(models=models, datasets=datasets, train_sampling="random")
-
-    def test_coding_test_cases_enter_feedback_after_grading(self) -> None:
-        example = Example(
-            id="BigCodeBench/1", domain="bigcodebench", task="Write a function",
-            grading_payload={"test": "assert task_func(1) == 2"},
-        )
-        graded = [{"task": example.task, "answer": "def task_func(x): return 2", "correct": True, "details": {"status": "pass"}}]
-        feedback = _training_feedback_records([example], graded)
-        self.assertIn("test_cases", feedback[0]["details"])
-        self.assertEqual(graded[0]["details"], {"status": "pass"})
 
     def test_acceptance_far_and_resume(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
