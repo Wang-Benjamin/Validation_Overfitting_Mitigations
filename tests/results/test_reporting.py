@@ -1,28 +1,17 @@
-"""Metrics and artifact tests that run without third-party test tooling."""
+"""The run store, per-run and comparison plots, and the summary table."""
 
 from __future__ import annotations
 
 import csv
-import importlib.util
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from validation_overfitting.metrics import (  # noqa: E402
-    accuracy,
-    false_acceptance_rate,
-    validation_test_gain_gap,
-)
-from validation_overfitting.reporting import (  # noqa: E402
-    RunStore,
-    generate_comparison_plots,
-    generate_run_plots,
-    write_summary_csv,
-)
+from validation_overfitting.results.plots import generate_comparison_plots, generate_run_plots
+from validation_overfitting.results.store import RunStore
+from validation_overfitting.results.tables import write_summary_csv
 
 
 def _fixture_run(tmp_path: Path, *, fraction: float, seed: int = 0, dataset: str = "math") -> RunStore:
@@ -54,34 +43,11 @@ def _fixture_run(tmp_path: Path, *, fraction: float, seed: int = 0, dataset: str
     return store
 
 
-class MetricsReportingTests(unittest.TestCase):
+class ReportingTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.tmp_path = Path(temporary.name)
-
-    def test_accuracy_and_far_have_explicit_empty_values(self) -> None:
-        self.assertIsNone(accuracy([]))
-        self.assertEqual(accuracy([True, False, 1, 0]), 0.5)
-        with self.assertRaises(ValueError):
-            accuracy([True, None])
-
-        empty = false_acceptance_rate([])
-        self.assertEqual(empty.to_dict(), {"numerator": 0, "denominator": 0, "rate": None})
-        result = false_acceptance_rate(
-            [
-                {"accepted": False, "test_delta": -0.1},
-                {"accepted": True, "test_delta": 0.0},
-                {"accepted": True, "test_delta": -0.1},
-                {"accepted": True, "test_delta": 0.1},
-            ]
-        )
-        self.assertEqual(result.to_dict(), {"numerator": 2, "denominator": 3, "rate": 2 / 3})
-        with self.assertRaises(ValueError):
-            false_acceptance_rate([{"accepted": True}])
-
-    def test_gap_is_relative_to_each_runs_own_baseline(self) -> None:
-        self.assertAlmostEqual(validation_test_gain_gap(0.7, 0.5, 0.4, 0.4), 0.2)
 
     def test_store_round_trip_and_resume_checkpoint(self) -> None:
         store = RunStore(self.tmp_path / "run")
@@ -125,7 +91,6 @@ class MetricsReportingTests(unittest.TestCase):
         for line in store.history_path.read_text(encoding="utf-8").splitlines():
             json.loads(line)
 
-    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib is unavailable")
     def test_run_plots_and_seed_domain_separated_heatmaps(self) -> None:
         stores = [
             _fixture_run(self.tmp_path, fraction=0.25),
@@ -142,7 +107,6 @@ class MetricsReportingTests(unittest.TestCase):
         self.assertEqual(len(heatmaps), 3)
         self.assertTrue(all(path.stat().st_size > 0 for path in heatmaps))
 
-    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "matplotlib is unavailable")
     def test_duplicate_validation_fraction_rejected(self) -> None:
         first = _fixture_run(self.tmp_path / "first", fraction=0.5)
         second = _fixture_run(self.tmp_path / "second", fraction=0.5)

@@ -3,52 +3,18 @@
 from __future__ import annotations
 
 import tempfile
-from pathlib import Path
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from validation_overfitting.pipeline import estimate_configured, run_configured
+
+from fakes import FakeProposer, FakeSolver, _example
 from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
-from validation_overfitting.data import DatasetBundle, Example
-from validation_overfitting.reporting import RunStore
-from validation_overfitting.runner import RunSpec, run_experiment, training_subset, validation_subset
-
-
-RIGHT, WRONG = "\\boxed{1}", "\\boxed{2}"
-
-
-def _example(split: str, index: int, answer: str = "1") -> Example:
-    return Example(
-        id=f"{split}-{index}",
-        domain="harp",
-        task=f"{split}-{index}: compute the answer",
-        grading_payload={"format": "expression", "answer": f"${answer}$"},
-        category="fixture",
-    )
-
-
-class FakeSolver:
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str, str]] = []
-
-    def solve(self, task: str, skill: str, domain: str) -> str:
-        self.calls.append((task, skill, domain))
-        if task.startswith("validation"):
-            return RIGHT if skill == "improved" else WRONG
-        if task.startswith("test"):
-            return RIGHT if task.startswith("test-0") else WRONG
-        return WRONG
-
-
-class FakeProposer:
-    def __init__(self) -> None:
-        self.calls: list[list[dict]] = []
-
-    def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
-        self.calls.append(records)
-        if len(self.calls) == 1:
-            return ["improved", "worse"]
-        return ["tie", "worse"]
+from validation_overfitting.datasets.base import DatasetBundle
+from validation_overfitting.datasets.splits import training_subset, validation_subset
+from validation_overfitting.optimization.loop import RunSpec, run_experiment
+from validation_overfitting.pipeline import estimate_configured, run_configured
+from validation_overfitting.results.store import RunStore
 
 
 class RunnerTests(unittest.TestCase):

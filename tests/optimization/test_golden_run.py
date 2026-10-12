@@ -19,12 +19,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from test_dspy_evaluation import FakeDSPyEvaluate, FakeDSPyExample
-from test_runner import FakeSolver, _example
+from fakes import FakeDSPyEvaluate, FakeDSPyExample, FakeSolver, _example
 
 from validation_overfitting.pipeline import run_configured
 from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
-from validation_overfitting.data import DatasetBundle
+from validation_overfitting.datasets.base import DatasetBundle
 
 
 GOLDEN_PATH = Path(__file__).with_name("golden_hashes.json")

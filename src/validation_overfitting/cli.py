@@ -7,10 +7,9 @@ import json
 from pathlib import Path
 
 from .config import load_config
-from .pipeline import _selected_items, estimate_configured, run_configured, run_directory
+from .pipeline import estimate_configured, run_configured
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.tables import write_summary_csv
-from .utils.hashing import _slug
 
 
 def _run_command(args: argparse.Namespace) -> int:
@@ -88,10 +87,6 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
         parser.exit(2, f"error: {exc}\n")
-
-
-# Kept importable from here until the compatibility shims are removed.
-__all__ = ["_selected_items", "_slug", "build_parser", "estimate_configured", "main", "run_configured", "run_directory"]
 
 
 if __name__ == "__main__":

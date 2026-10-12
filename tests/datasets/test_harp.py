@@ -236,7 +236,7 @@ class HarpConfigTests(unittest.TestCase):
                 DatasetConfig(**bad)
 
     def test_experiment_config_uses_the_built_in_pin(self):
-        raw = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / "experiment.yaml").read_text())
+        raw = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs" / "experiment.yaml").read_text())
         harp = next(item for item in raw["datasets"] if item["name"] == "harp")
         self.assertEqual((harp["source_url"], harp["sha256"]), (HARP_RAW_URL, HARP_RAW_SHA256))
 

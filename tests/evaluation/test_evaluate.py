@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import sys
-from types import SimpleNamespace
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from validation_overfitting.data import Example
-from validation_overfitting.graders import GradeResult
-from validation_overfitting.runner import _evaluate
+
+from fakes import FakeDSPyEvaluate, FakeDSPyExample, FakeDSPySolver
+from validation_overfitting.datasets.base import Example
+from validation_overfitting.evaluation.evaluate import _evaluate
+from validation_overfitting.evaluation.types import GradeResult
 
 
 def _question(index: int, domain: str = "harp") -> Example:
@@ -19,60 +21,6 @@ def _question(index: int, domain: str = "harp") -> Example:
         task=f"question-{index}",
         grading_payload={"format": "expression", "answer": "$1$"},
     )
-
-
-class FakeDSPyExample:
-    def __init__(self, **fields):
-        self.fields = fields
-        for key, value in fields.items():
-            setattr(self, key, value)
-        self.input_names = ()
-
-    def with_inputs(self, *names):
-        self.input_names = names
-        return self
-
-    def inputs(self):
-        return {name: self.fields[name] for name in self.input_names}
-
-
-class FakeDSPyEvaluate:
-    options: list[dict] = []
-    suppress_metric = False
-
-    def __init__(self, **kwargs):
-        self.kwargs = kwargs
-        self.options.append(kwargs)
-
-    def __call__(self, program):
-        results = []
-        for example in self.kwargs["devset"]:
-            prediction = program(**example.inputs())
-            score = False if self.suppress_metric else self.kwargs["metric"](example, prediction)
-            results.append((example, prediction, score))
-        # Deliberately inaccurate: selection must use exact per-example scores.
-        return SimpleNamespace(score=0.0, results=results)
-
-
-class FakeDSPySolver:
-    supports_dspy_evaluation = True
-
-    def __init__(self, answers):
-        self.answers = answers
-        self.program_inputs = []
-        self.bindings = []
-
-    def program_for(self, skill, domain):
-        self.bindings.append((skill, domain))
-
-        def program(**kwargs):
-            self.program_inputs.append(kwargs)
-            return SimpleNamespace(answer=self.answers[kwargs["task"]])
-
-        return program
-
-    def solve(self, task, skill, domain):
-        raise AssertionError("DSPy evaluation should call the bound program")
 
 
 class DSPyEvaluationTests(unittest.TestCase):
@@ -126,6 +74,7 @@ class DSPyEvaluationTests(unittest.TestCase):
         FakeDSPyEvaluate.suppress_metric = True
         with self.assertRaisesRegex(RuntimeError, "did not complete grading"):
             _evaluate(examples, solver=solver, skill="")
+
 
 if __name__ == "__main__":
     unittest.main()
