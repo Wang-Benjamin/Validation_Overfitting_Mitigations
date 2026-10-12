@@ -1,12 +1,5 @@
-"""One-line progress messages for long runs, written to stderr as they happen."""
+"""Compatibility shim; the implementation lives in :mod:`validation_overfitting.utils.progress`."""
 
-from __future__ import annotations
+from .utils.progress import progress
 
-import sys
-import time
-
-
-def progress(message: str) -> None:
-    """Print ``[YYYY-mm-dd HH:MM:SS] message`` and flush, so ``tail -f`` shows it at once."""
-
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}", file=sys.stderr, flush=True)
+__all__ = ["progress"]

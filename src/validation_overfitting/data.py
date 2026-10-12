@@ -9,11 +9,12 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 import hashlib
-import json
 import math
 import random
 import re
 from typing import Any, Mapping, Sequence
+
+from .utils.hashing import _stable_hash
 
 
 MATH_REPO = "baber/hendrycks_math"
@@ -405,11 +406,6 @@ def _proportional_quotas(group_sizes: Mapping[str, int], target: int) -> dict[st
 def _category_seed(seed: int, category: str) -> int:
     digest = hashlib.sha256(f"{seed}:{category}".encode()).digest()
     return int.from_bytes(digest[:8], "big")
-
-
-def _stable_hash(value: Any) -> str:
-    payload = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _assert_disjoint(bundle: DatasetBundle) -> None:

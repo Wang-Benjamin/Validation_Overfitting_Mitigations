@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import re
 from typing import Any, Iterable
 
 from .agents import SkillProposer, Solver, make_dspy_lm
@@ -21,12 +19,7 @@ from .reporting import (
     write_summary_csv,
 )
 from .runner import RunSpec, run_experiment, validation_subset
-
-
-def _slug(value: str) -> str:
-    prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", value).strip("_")[:40] or "item"
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:8]
-    return f"{prefix}_{digest}"
+from .utils.hashing import _slug
 
 
 def run_directory(
