@@ -14,7 +14,7 @@ from typing import Any, Protocol
 from ..datasets.base import DatasetBundle
 from ..datasets.splits import _ids_hash, training_subset, validation_subset
 from ..evaluation.evaluate import _evaluate
-from ..reporting import RunStore
+from ..results.store import RunStore
 from ..utils.progress import progress
 from .proposer import _candidate_texts
 

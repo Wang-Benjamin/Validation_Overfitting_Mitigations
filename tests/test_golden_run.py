@@ -22,7 +22,7 @@ from unittest.mock import patch
 from test_dspy_evaluation import FakeDSPyEvaluate, FakeDSPyExample
 from test_runner import FakeSolver, _example
 
-from validation_overfitting.cli import run_configured
+from validation_overfitting.pipeline import run_configured
 from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
 from validation_overfitting.data import DatasetBundle
 
@@ -95,11 +95,11 @@ def _file_hashes(root: Path) -> dict[str, str]:
 def _run_variant(solver_factory) -> tuple[dict[str, str], list[dict]]:
     with tempfile.TemporaryDirectory() as temp:
         with (
-            patch("validation_overfitting.cli.load_dataset_bundle", return_value=_bundle()),
-            patch("validation_overfitting.cli.make_dspy_lm", return_value=object()),
-            patch("validation_overfitting.cli.Solver", side_effect=lambda **kwargs: solver_factory()),
+            patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=_bundle()),
+            patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
+            patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: solver_factory()),
             patch(
-                "validation_overfitting.cli.SkillProposer",
+                "validation_overfitting.pipeline.SkillProposer",
                 side_effect=lambda **kwargs: FourCandidateProposer(),
             ),
         ):

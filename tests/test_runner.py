@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from validation_overfitting.cli import estimate_configured, run_configured
+from validation_overfitting.pipeline import estimate_configured, run_configured
 from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
 from validation_overfitting.data import DatasetBundle, Example
 from validation_overfitting.reporting import RunStore
@@ -212,10 +212,10 @@ class RunnerTests(unittest.TestCase):
                 output_dir=temp,
             )
             with (
-                patch("validation_overfitting.cli.load_dataset_bundle", return_value=self.bundle),
-                patch("validation_overfitting.cli.make_dspy_lm", return_value=object()),
-                patch("validation_overfitting.cli.Solver", side_effect=lambda **kwargs: FakeSolver()),
-                patch("validation_overfitting.cli.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
+                patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle),
+                patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
+                patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: FakeSolver()),
+                patch("validation_overfitting.pipeline.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
             ):
                 results = run_configured(config, plot=False)
             self.assertEqual(len(results), 1)
@@ -234,10 +234,10 @@ class RunnerTests(unittest.TestCase):
             seed=0,
         )
         patches = (
-            patch("validation_overfitting.cli.load_dataset_bundle", return_value=bundle),
-            patch("validation_overfitting.cli.make_dspy_lm", return_value=object()),
-            patch("validation_overfitting.cli.Solver", side_effect=lambda **kwargs: FakeSolver()),
-            patch("validation_overfitting.cli.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
+            patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=bundle),
+            patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
+            patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: FakeSolver()),
+            patch("validation_overfitting.pipeline.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
         )
         with tempfile.TemporaryDirectory() as temp:
             def config(**extra):
@@ -279,7 +279,7 @@ class RunnerTests(unittest.TestCase):
             validation_fractions=(1.0,),
             candidate_count=2,
         )
-        with patch("validation_overfitting.cli.load_dataset_bundle", return_value=self.bundle):
+        with patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle):
             estimate = estimate_configured(config)
         self.assertEqual(estimate["total_runs"], 1)
         # Baseline: two validation + two test. Each epoch: two train +

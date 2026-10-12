@@ -3,231 +3,14 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 from pathlib import Path
-from typing import Any, Iterable
 
-from .agents import SkillProposer, Solver, make_dspy_lm
-from .config import DatasetConfig, ExperimentConfig, ModelConfig, load_config
-from .data import load_dataset_bundle
-from .reporting import (
-    RunStore,
-    generate_comparison_plots,
-    generate_run_plots,
-    write_summary_csv,
-)
-from .runner import RunSpec, run_experiment, validation_subset
+from .config import load_config
+from .pipeline import _selected_items, estimate_configured, run_configured, run_directory
+from .results.plots import generate_comparison_plots, generate_run_plots
+from .results.tables import write_summary_csv
 from .utils.hashing import _slug
-
-
-def run_directory(
-    root: str | Path, model: str, dataset: str, seed: int, validation_fraction: float
-) -> Path:
-    percentage = round(validation_fraction * 10_000)
-    return Path(root) / _slug(dataset) / _slug(model) / f"seed_{seed}_val_{percentage:05d}"
-
-
-def _selected_items(
-    config: ExperimentConfig,
-    *,
-    model_names: Iterable[str] | None,
-    dataset_names: Iterable[str] | None,
-    seeds: Iterable[int] | None,
-    validation_fractions: Iterable[float] | None,
-) -> tuple[list[ModelConfig], list[DatasetConfig], list[int], list[float]]:
-    model_filter = set(model_names or ())
-    dataset_filter = set(dataset_names or ())
-    seed_filter = set(seeds or ())
-    fraction_filter = set(validation_fractions or ())
-    models = [model for model in config.models if not model_filter or model.name in model_filter]
-    datasets = [dataset for dataset in config.datasets if not dataset_filter or dataset.name in dataset_filter]
-    chosen_seeds = [seed for seed in config.seeds if not seed_filter or seed in seed_filter]
-    chosen_fractions = [
-        fraction
-        for fraction in config.validation_fractions
-        if not fraction_filter or fraction in fraction_filter
-    ]
-    if not all((models, datasets, chosen_seeds, chosen_fractions)):
-        raise ValueError("Filters selected no runs; check the configured names, seeds, and fractions")
-    if model_filter - {model.name for model in models}:
-        raise ValueError(f"Unknown models: {sorted(model_filter - {model.name for model in models})}")
-    if dataset_filter - {dataset.name for dataset in datasets}:
-        raise ValueError(
-            f"Unknown datasets: {sorted(dataset_filter - {dataset.name for dataset in datasets})}"
-        )
-    if seed_filter - set(chosen_seeds) or fraction_filter - set(chosen_fractions):
-        raise ValueError("A requested seed or validation fraction is absent from the config")
-    return models, datasets, chosen_seeds, chosen_fractions
-
-
-def run_configured(
-    config: ExperimentConfig,
-    *,
-    model_names: Iterable[str] | None = None,
-    dataset_names: Iterable[str] | None = None,
-    seeds: Iterable[int] | None = None,
-    validation_fractions: Iterable[float] | None = None,
-    plot: bool = True,
-) -> list[dict[str, Any]]:
-    models, datasets, chosen_seeds, fractions = _selected_items(
-        config,
-        model_names=model_names,
-        dataset_names=dataset_names,
-        seeds=seeds,
-        validation_fractions=validation_fractions,
-    )
-    for model in models:
-        if "REPLACE_WITH_" in model.model:
-            raise ValueError(f"Configure a real model ID for {model.name!r}")
-        model.resolved_api_base()
-
-    output_root = Path(config.output_dir)
-    results: list[dict[str, Any]] = []
-    for dataset_config in datasets:
-        if dataset_config.name == "harp" and importlib.util.find_spec("math_verify") is None:
-            raise RuntimeError("HARP requires math-verify; install project dependencies before model calls")
-        for seed in chosen_seeds:
-            bundle = load_dataset_bundle(
-                dataset_config.name,
-                seed,
-                **dataset_config.loader_options(),
-            )
-            for model in models:
-                solver_lm = make_dspy_lm(
-                    model.model,
-                    model.resolved_api_base(),
-                    model.resolved_api_key(),
-                    temperature=model.solver_temperature,
-                    max_tokens=model.max_tokens,
-                    num_retries=model.api_retries,
-                )
-                proposer_lm = make_dspy_lm(
-                    model.model,
-                    model.resolved_api_base(),
-                    model.resolved_api_key(),
-                    temperature=model.proposer_temperature,
-                    max_tokens=model.max_tokens,
-                    num_retries=model.api_retries,
-                )
-                solver = Solver(lm=solver_lm)
-                proposer = SkillProposer(lm=proposer_lm, max_feedback_chars=config.max_feedback_chars)
-                for fraction in fractions:
-                    run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
-                    store = RunStore(run_dir)
-                    run_config = {
-                        "model": model.public_dict(),
-                        "resolved_api_base": model.resolved_api_base(),
-                        "dataset": dataset_config.name,
-                        "dataset_config": dataset_config.__dict__,
-                        "seed": seed,
-                        "validation_fraction": fraction,
-                        "epochs": config.epochs,
-                        "candidate_count": config.candidate_count,
-                        "max_feedback_chars": config.max_feedback_chars,
-                    }
-                    if config.train_examples is not None:
-                        # Only added when set, so existing full-split runs keep resuming.
-                        run_config["train_examples"] = config.train_examples
-                        run_config["train_sampling"] = config.train_sampling
-                    store.save_config(run_config)
-                    result = run_experiment(
-                        bundle,
-                        solver=solver,
-                        proposer=proposer,
-                        store=store,
-                        spec=RunSpec(
-                            model=model.name,
-                            dataset=dataset_config.name,
-                            seed=seed,
-                            validation_fraction=fraction,
-                            epochs=config.epochs,
-                            candidate_count=config.candidate_count,
-                            train_examples=config.train_examples,
-                            train_sampling=config.train_sampling,
-                        ),
-                    )
-                    result["run_dir"] = str(run_dir)
-                    results.append(result)
-                    if plot:
-                        generate_run_plots(run_dir)
-    if plot:
-        all_completed_dirs = [
-            path.parent
-            for path in sorted(output_root.rglob("manifest.json"))
-            if RunStore(path.parent).last_completed_epoch() is not None
-        ]
-        generate_comparison_plots(all_completed_dirs, output_root / "comparison_plots")
-        write_summary_csv(all_completed_dirs, output_root / "summary.csv")
-    return results
-
-
-def estimate_configured(
-    config: ExperimentConfig,
-    *,
-    model_names: Iterable[str] | None = None,
-    dataset_names: Iterable[str] | None = None,
-    seeds: Iterable[int] | None = None,
-    validation_fractions: Iterable[float] | None = None,
-) -> dict[str, Any]:
-    """Count required solver calls without starting any model or code grader.
-
-    The upper bound assumes every epoch accepts a skill and hence regrades the
-    test set. Proposer summary calls depend on actual feedback lengths, so only
-    their candidate-generation lower bound is included.
-    """
-
-    models, datasets, chosen_seeds, fractions = _selected_items(
-        config,
-        model_names=model_names,
-        dataset_names=dataset_names,
-        seeds=seeds,
-        validation_fractions=validation_fractions,
-    )
-    runs: list[dict[str, Any]] = []
-    for dataset_config in datasets:
-        for seed in chosen_seeds:
-            bundle = load_dataset_bundle(
-                dataset_config.name,
-                seed,
-                **dataset_config.loader_options(),
-            )
-            for fraction in fractions:
-                val_size = len(validation_subset(bundle.validation, fraction, seed))
-                baseline_calls = val_size + len(bundle.test)
-                train_size = (
-                    len(bundle.train)
-                    if config.train_examples is None
-                    else min(config.train_examples, len(bundle.train))
-                )
-                epoch_minimum = train_size + config.candidate_count * val_size
-                for model in models:
-                    runs.append(
-                        {
-                            "model": model.name,
-                            "dataset": dataset_config.name,
-                            "seed": seed,
-                            "validation_fraction": fraction,
-                            "train_size": train_size,
-                            "train_pool_size": len(bundle.train),
-                            "validation_size": val_size,
-                            "test_size": len(bundle.test),
-                            "solver_calls_minimum": baseline_calls + config.epochs * epoch_minimum,
-                            "solver_calls_if_every_update_accepted": (
-                                baseline_calls + config.epochs * (epoch_minimum + len(bundle.test))
-                            ),
-                            "proposal_calls_minimum": config.epochs * config.candidate_count,
-                        }
-                    )
-    return {
-        "runs": runs,
-        "total_runs": len(runs),
-        "total_solver_calls_minimum": sum(row["solver_calls_minimum"] for row in runs),
-        "total_solver_calls_if_every_update_accepted": sum(
-            row["solver_calls_if_every_update_accepted"] for row in runs
-        ),
-        "notes": "Additional proposer feedback-summary calls depend on feedback size; code grading also runs once per evaluated split or candidate.",
-    }
 
 
 def _run_command(args: argparse.Namespace) -> int:
@@ -305,6 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except (RuntimeError, ValueError, FileNotFoundError) as exc:
         parser.exit(2, f"error: {exc}\n")
+
+
+# Kept importable from here until the compatibility shims are removed.
+__all__ = ["_selected_items", "_slug", "build_parser", "estimate_configured", "main", "run_configured", "run_directory"]
 
 
 if __name__ == "__main__":
