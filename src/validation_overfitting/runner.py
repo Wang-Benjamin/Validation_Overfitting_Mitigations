@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
-import json
-import math
-from random import Random
 from typing import Any, Protocol, Sequence
 
 from .data import DatasetBundle, Example
+from .datasets.splits import _ids_hash, training_subset, validation_subset
 from .dspy_evaluation import evaluate_with_dspy
 from .graders import GradeResult, grade_many
 from .metrics import accuracy
@@ -47,50 +44,6 @@ class RunSpec:
             raise ValueError("train_examples must be positive")
         if self.train_sampling not in {"fixed", "per_epoch"}:
             raise ValueError("train_sampling must be 'fixed' or 'per_epoch'")
-
-
-def validation_subset(examples: Sequence[Example], fraction: float, seed: int) -> tuple[Example, ...]:
-    """Return a prefix of one seeded order, making subset sizes nested."""
-
-    if not examples:
-        raise ValueError("Validation pool is empty")
-    if not 0 < fraction <= 1:
-        raise ValueError("fraction must be in (0, 1]")
-    ordered = sorted(examples, key=lambda example: example.id)
-    Random(seed).shuffle(ordered)
-    return tuple(ordered[: max(1, math.ceil(len(ordered) * fraction))])
-
-
-def training_subset(
-    examples: Sequence[Example],
-    size: int | None,
-    *,
-    seed: int,
-    epoch: int,
-    mode: str = "fixed",
-) -> tuple[Example, ...]:
-    """Return the training examples used in one epoch.
-
-    ``size=None`` (or a size covering the whole split) keeps every example in
-    its original order. Otherwise a seeded sample is drawn from the split
-    sorted by ID: ``fixed`` reuses one sample for every epoch, ``per_epoch``
-    draws a new one each epoch. Retries of an epoch get the same sample.
-    """
-
-    if size is None or size >= len(examples):
-        return tuple(examples)
-    if size < 1:
-        raise ValueError("training subset size must be positive")
-    if mode not in {"fixed", "per_epoch"}:
-        raise ValueError("mode must be 'fixed' or 'per_epoch'")
-    ordered = sorted(examples, key=lambda example: example.id)
-    key = f"train-sample:{seed}" if mode == "fixed" else f"train-sample:{seed}:epoch:{epoch}"
-    return tuple(Random(key).sample(ordered, size))
-
-
-def _ids_hash(examples: Sequence[Example]) -> str:
-    payload = json.dumps(sorted(example.id for example in examples), separators=(",", ":"))
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _evaluate(
