@@ -7,9 +7,7 @@ from typing import Any, Protocol, Sequence
 
 from .data import DatasetBundle, Example
 from .datasets.splits import _ids_hash, training_subset, validation_subset
-from .dspy_evaluation import evaluate_with_dspy
-from .graders import GradeResult, grade_many
-from .metrics import accuracy
+from .evaluation.evaluate import _evaluate
 from .progress import progress
 from .reporting import RunStore
 
@@ -44,41 +42,6 @@ class RunSpec:
             raise ValueError("train_examples must be positive")
         if self.train_sampling not in {"fixed", "per_epoch"}:
             raise ValueError("train_sampling must be 'fixed' or 'per_epoch'")
-
-
-def _evaluate(
-    examples: Sequence[Example],
-    *,
-    solver: SolverProtocol,
-    skill: str,
-    code_grader: Any = None,
-) -> tuple[float, list[dict[str, Any]]]:
-    if not examples:
-        raise ValueError("Cannot evaluate an empty split")
-    domains = {example.domain for example in examples}
-    if (
-        len(domains) == 1
-        and next(iter(domains)) in {"harp", "mmlu_pro"}
-        and getattr(solver, "supports_dspy_evaluation", False)
-    ):
-        return evaluate_with_dspy(examples, solver=solver, skill=skill)
-    predictions = [solver.solve(example.task, skill, example.domain) for example in examples]
-    grades: list[GradeResult] = grade_many(examples, predictions, code_grader=code_grader)
-    if len(grades) != len(examples):
-        raise RuntimeError("Grader returned the wrong number of results")
-    records = [
-        {
-            "id": example.id,
-            "task": example.task,
-            "answer": prediction,
-            "correct": bool(result.correct),
-            "details": result.details,
-        }
-        for example, prediction, result in zip(examples, predictions, grades, strict=True)
-    ]
-    score = accuracy(record["correct"] for record in records)
-    assert score is not None
-    return score, records
 
 
 def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:

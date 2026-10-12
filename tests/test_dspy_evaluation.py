@@ -111,7 +111,7 @@ class DSPyEvaluationTests(unittest.TestCase):
         examples = [_question(0, "harp")]
         solver = FakeDSPySolver({"question-0": "\\boxed{1}"})
         with patch(
-            "validation_overfitting.dspy_evaluation.grade",
+            "validation_overfitting.evaluation.evaluate.grade",
             return_value=GradeResult(True, {"grader": "fixture-harp"}),
         ) as mock_grade:
             score, records = _evaluate(examples, solver=solver, skill="harp skill")

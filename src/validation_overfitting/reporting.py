@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .metrics import validation_test_gain_gap
+from .evaluation.metrics import validation_test_gain_gap
 from .utils.hashing import _file_slug, _safe_token
 from .utils.io import (
     _atomic_write,
