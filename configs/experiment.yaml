@@ -38,5 +38,8 @@ max_feedback_chars: 24000
 # map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
 # rolling: fold chunks into one memory in order (the original protocol).
 summary_mode: map_reduce
+proposer:
+  # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
+  min_candidate_chars: 200
 train_examples: 1000
 train_sampling: per_epoch

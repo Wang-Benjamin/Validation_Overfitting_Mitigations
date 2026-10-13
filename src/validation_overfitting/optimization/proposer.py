@@ -20,6 +20,7 @@ from ..evaluation.evaluate import _num_threads
 from .feedback import _summarize_feedback, _summarize_map_reduce
 from .prompts import (
     _DUPLICATE_RETRY_NOTE,
+    _SHORT_RETRY_NOTE,
     _MERGE_INSTRUCTIONS,
     _PROPOSAL_INSTRUCTIONS,
     _SUMMARY_INSTRUCTIONS,
@@ -38,18 +39,21 @@ def _write_candidates(
     call: Callable[..., Any],
     max_duplicate_retries: int,
     threads: int = 1,
+    min_candidate_chars: int = 0,
 ) -> list[str]:
     """Write ``count`` distinct replacement skills from the training summary, concurrently.
 
     Every candidate is written on its own thread, so a first attempt sees no
     earlier candidates. A candidate that repeats the current skill or a
-    lower-numbered candidate is regenerated, with the retry note in place of
-    earlier candidates, up to ``max_duplicate_retries`` times.
+    lower-numbered candidate, or is shorter than ``min_candidate_chars``, is
+    regenerated with a retry note in place of earlier candidates, up to
+    ``max_duplicate_retries`` times.
     """
 
     started = time.monotonic()
     candidates: list[str] = [""] * count
     attempts = [1] * count
+    retry_notes = [""] * count
 
     def write(index: int) -> str:
         progress(f"writing candidate skill {index + 1}/{count} (attempt {attempts[index]})")
@@ -61,7 +65,7 @@ def _write_candidates(
             candidate_number=index + 1,
             candidate_count=count,
             candidate_attempt=attempts[index],
-            previous_candidates="" if attempts[index] == 1 else _DUPLICATE_RETRY_NOTE,
+            previous_candidates=retry_notes[index],
         )
         return _read_output(result, "skill_document")
 
@@ -72,19 +76,27 @@ def _write_candidates(
         seen = {skill.strip()} if skill.strip() else set()
         repeated = []
         for index, candidate in enumerate(candidates):
-            if candidate in seen:
+            if len(candidate) < min_candidate_chars:
                 repeated.append(index)
+                retry_notes[index] = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
                 progress(
-                    f"candidate {index + 1}: attempt {attempts[index]} repeated the current skill or an "
-                    "earlier candidate; retrying without showing the earlier candidates"
+                    f"candidate {index + 1}: rejected attempt {attempts[index]}, {len(candidate)} characters "
+                    f"is under min_candidate_chars={min_candidate_chars}; retrying"
+                )
+            elif candidate in seen:
+                repeated.append(index)
+                retry_notes[index] = _DUPLICATE_RETRY_NOTE
+                progress(
+                    f"candidate {index + 1}: rejected attempt {attempts[index]}, it repeats the current skill "
+                    "or an earlier candidate; retrying without showing the earlier candidates"
                 )
             else:
                 seen.add(candidate)
         for index in repeated:
             if attempts[index] > max_duplicate_retries:
                 raise ValueError(
-                    f"model did not produce distinct skill candidate {index + 1} "
-                    f"after {max_duplicate_retries + 1} attempts"
+                    f"model did not produce a distinct skill candidate {index + 1} of at least "
+                    f"{min_candidate_chars} characters after {max_duplicate_retries + 1} attempts"
                 )
             attempts[index] += 1
         pending = repeated
@@ -211,6 +223,7 @@ class SkillProposer:
         max_chunk_chars: int | None = None,
         max_summary_chars: int = 12_000,
         max_duplicate_retries: int = 2,
+        min_candidate_chars: int = 0,
     ):
         if max_chunk_chars is None:
             max_chunk_chars = max_feedback_chars
@@ -224,6 +237,9 @@ class SkillProposer:
             raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
         if threads is not None and threads < 1:
             raise ValueError("threads must be positive")
+        if min_candidate_chars < 0:
+            raise ValueError("min_candidate_chars cannot be negative")
+        self.min_candidate_chars = min_candidate_chars
         self.summary_mode = summary_mode
         self.threads = threads
         self.lm = lm
@@ -329,6 +345,7 @@ class SkillProposer:
             call=self._call_predictor,
             max_duplicate_retries=self.max_duplicate_retries,
             threads=self.threads or _num_threads(),
+            min_candidate_chars=self.min_candidate_chars,
         )
 
     def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:

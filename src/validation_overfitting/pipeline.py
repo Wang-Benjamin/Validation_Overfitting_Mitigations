@@ -133,7 +133,10 @@ def run_configured(
                 )
                 solver = Solver(lm=solver_lm)
                 proposer = SkillProposer(
-                    lm=proposer_lm, max_feedback_chars=config.max_feedback_chars, summary_mode=config.summary_mode
+                    lm=proposer_lm,
+                    max_feedback_chars=config.max_feedback_chars,
+                    summary_mode=config.summary_mode,
+                    min_candidate_chars=config.proposer.min_candidate_chars,
                 )
                 for fraction in fractions:
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
@@ -149,6 +152,7 @@ def run_configured(
                         "candidate_count": config.candidate_count,
                         "max_feedback_chars": config.max_feedback_chars,
                         "summary_mode": config.summary_mode,
+                        "proposer": config.proposer.__dict__,
                     }
                     if config.train_examples is not None:
                         # Only added when set, so existing full-split runs keep resuming.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import threading
 import unittest
 
@@ -69,6 +71,41 @@ class SummarizeFeedbackTests(unittest.TestCase):
 
 
 class WriteCandidatesTests(unittest.TestCase):
+    def test_short_candidates_are_rejected_logged_and_regenerated(self):
+        calls = []
+
+        def generator(**kwargs):
+            calls.append(kwargs)
+            number, attempt = kwargs["candidate_number"], kwargs["candidate_attempt"]
+            text = "too short" if number == 2 and attempt == 1 else f"candidate {number} " + "x" * 40
+            return {"skill_document": text}
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            candidates = _write_candidates("", "memory", 2, "harp", candidate_generator=generator, call=_call,
+                                           max_duplicate_retries=1, min_candidate_chars=30)
+        self.assertEqual(candidates, ["candidate 1 " + "x" * 40, "candidate 2 " + "x" * 40])
+        retry = next(call for call in calls if call["candidate_attempt"] == 2)
+        self.assertEqual(retry["candidate_number"], 2)
+        self.assertIn("only 9 characters", retry["previous_candidates"])
+        self.assertIn("at least 30 characters", retry["previous_candidates"])
+        self.assertIn("candidate 2: rejected attempt 1, 9 characters is under min_candidate_chars=30", stderr.getvalue())
+
+    def test_a_candidate_that_stays_short_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "of at least 30 characters after 2 attempts"):
+            _write_candidates("", "memory", 1, "harp", candidate_generator=lambda **kwargs: {"skill_document": "short"},
+                              call=_call, max_duplicate_retries=1, min_candidate_chars=30)
+
+    def test_min_candidate_chars_is_configurable(self):
+        from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig, ProposerConfig
+
+        models, datasets = (ModelConfig(name="m", model="openai/m", api_base="http://x"),), (DatasetConfig(name="harp"),)
+        self.assertEqual(ExperimentConfig(models=models, datasets=datasets).proposer.min_candidate_chars, 200)
+        config = ExperimentConfig(models=models, datasets=datasets, proposer={"min_candidate_chars": 50})
+        self.assertEqual(config.proposer, ProposerConfig(min_candidate_chars=50))
+        with self.assertRaisesRegex(ValueError, "min_candidate_chars"):
+            ProposerConfig(min_candidate_chars=-1)
+
     def test_candidates_are_distinct_and_written_independently(self):
         calls = []
 
@@ -125,7 +162,7 @@ class WriteCandidatesTests(unittest.TestCase):
         self.assertEqual(calls[1]["previous_candidates"], _DUPLICATE_RETRY_NOTE)
 
     def test_duplicates_beyond_the_retry_limit_are_an_error(self):
-        with self.assertRaisesRegex(ValueError, "distinct skill candidate 1 after 2 attempts"):
+        with self.assertRaisesRegex(ValueError, "distinct skill candidate 1 of at least 0 characters after 2 attempts"):
             _write_candidates("current", "memory", 1, "harp",
                               candidate_generator=lambda **kwargs: {"skill_document": "current"},
                               call=_call, max_duplicate_retries=1)

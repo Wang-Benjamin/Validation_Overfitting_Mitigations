@@ -94,6 +94,17 @@ class DatasetConfig:
 
 
 @dataclass(frozen=True)
+class ProposerConfig:
+    # A candidate shorter than this is rejected and regenerated like a duplicate.
+    min_candidate_chars: int = 200
+
+    def __post_init__(self) -> None:
+        if isinstance(self.min_candidate_chars, bool) or not isinstance(self.min_candidate_chars, int) \
+                or self.min_candidate_chars < 0:
+            raise ValueError("proposer.min_candidate_chars must be a nonnegative integer")
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     models: tuple[ModelConfig, ...]
     datasets: tuple[DatasetConfig, ...]
@@ -109,8 +120,11 @@ class ExperimentConfig:
     # map_reduce summarizes feedback chunks concurrently and merges them;
     # rolling folds them into one memory in order (the original protocol).
     summary_mode: str = "map_reduce"
+    proposer: ProposerConfig = ProposerConfig()
 
     def __post_init__(self) -> None:
+        if isinstance(self.proposer, dict):
+            object.__setattr__(self, "proposer", ProposerConfig(**self.proposer))
         if not self.models:
             raise ValueError("At least one model is required")
         if not self.datasets:

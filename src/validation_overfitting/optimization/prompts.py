@@ -43,6 +43,13 @@ _DUPLICATE_RETRY_NOTE = (
 )
 
 
+# Sent in place of earlier candidates after a candidate that was too short.
+_SHORT_RETRY_NOTE = (
+    "[Your previous attempt was only {length} characters, too short to be a complete "
+    "skill document. Write a complete replacement skill document of at least "
+    "{minimum} characters.]"
+)
+
 _PROPOSAL_INSTRUCTIONS = (
     "Write one complete replacement skill document for future tasks in this "
     "domain. Use only the current skill and summarized TRAINING feedback. "
