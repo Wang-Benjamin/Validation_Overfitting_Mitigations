@@ -5,7 +5,9 @@ For every validation fraction, aggregate.json holds the mean and standard
 deviation over seeds of each run-summary metric and the pooled FAR. For HARP
 it also holds the final skill's test accuracy per level and per subject, and
 an exact McNemar test of every accepted skill against the previous skill on
-the test split, since raw differences on about 765 questions are noisy.
+the test split, since raw differences on about 765 questions are noisy. Each
+fraction also gets FAR reference values (measurement/far.py): the observed
+FAR, far_if_real and, from the placebo reports, far_if_placebo.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Any, Callable, Mapping
 
 from ..datasets import load_dataset_bundle
 from ..evaluation.metrics import mcnemar_exact, mean_std
+from ..measurement.far import far_if_real, far_references
 from ..optimization.baseline import load_run_baseline
 from ..utils.io import _atomic_write
 from .run_metrics import run_summary
@@ -90,8 +93,38 @@ def _accuracy_by(records: list[dict[str, Any]], categories: Mapping[str, str], p
     return {key: correct / count for key, (correct, count) in sorted(totals.items())}
 
 
+def accepted_events(store: RunStore) -> list[dict[str, Any]]:
+    """Every accepted epoch: whether test accuracy failed to rise, and far_if_real."""
+
+    sequence = _skill_test_records(store)
+    gains = {int(row["epoch"]): float(row["validation_delta"]) for row in _epoch_rows(store) if row.get("accepted")}
+    events = []
+    for (_, previous), (epoch, current) in zip(sequence, sequence[1:]):
+        before = {record["id"]: bool(record["correct"]) for record in previous}
+        after = {record["id"]: bool(record["correct"]) for record in current}
+        common = set(before) & set(after)
+        test_delta = (sum(after[q] for q in common) - sum(before[q] for q in common)) / len(common)
+        events.append({
+            "epoch": epoch,
+            "validation_gain": gains[epoch],
+            "test_delta": test_delta,
+            "test_did_not_rise": test_delta <= 0,
+            "far_if_real": far_if_real(before, after, gains[epoch]),
+        })
+    return events
+
+
+def _placebo_entries(root: Path, dataset: str, method: str, model: str, fraction: str) -> list[dict[str, Any]]:
+    entries = []
+    for path in sorted((root / dataset / "noise" / model).glob("seed_*/placebo_report.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report.get("acceptance") == method and fraction in report.get("fractions", {}):
+            entries.append({"seed": report["seed"], **report["fractions"][fraction]})
+    return entries
+
+
 def _run_entry(store: RunStore, categories: Mapping[str, str] | None) -> dict[str, Any]:
-    entry = {"summary": run_summary(store), "mcnemar": mcnemar_tests(store)}
+    entry = {"summary": run_summary(store), "mcnemar": mcnemar_tests(store), "accepted_events": accepted_events(store)}
     if categories is not None:
         final_records = _skill_test_records(store)[-1][1]
         entry["test_accuracy_by_level"] = _accuracy_by(final_records, categories, 0)
@@ -147,6 +180,10 @@ def aggregate_runs(
                     for entry in sorted(entries, key=lambda e: e["summary"]["seed"])
                     for test in entry["mcnemar"]
                 ],
+                "far_reference": far_references(
+                    [event for entry in entries for event in entry["accepted_events"]],
+                    _placebo_entries(root, dataset, method, model, f"{fraction:g}"),
+                ),
             }
         destination = root / "summary" / dataset / method / model
         report = {"dataset": dataset, "method": method, "model": model, "fractions": fractions}
