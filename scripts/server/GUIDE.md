@@ -181,7 +181,7 @@ The empty skill is scored once per model and seed, on the full validation and te
 | | `*.tgz` backups: binary files, and git keeps every version forever |
 | | Run folders under `results/` (ignored except `summary/` and `dataset_info.json`): ~10–20 MB more per epoch |
 
-`.gitignore` excludes `logs/` and new `*.tgz` backups. The archived MATH pilot (`runs_train1000/` and `runs_backup_20261009_0410.tgz`) is still committed; agree with the team before removing it from git (`git rm -r --cached runs_train1000 runs_backup_20261009_0410.tgz`; the files stay on disk).
+`.gitignore` excludes `logs/` and new `*.tgz` backups. The archived MATH pilot in `runs_train1000/` is still committed; agree with the team before removing it from git (`git rm -r --cached runs_train1000`; the files stay on disk). The backup `runs_backup_20261009_0410.tgz` is no longer tracked but stays on disk.
 
 To keep more results in git, commit only the summaries (`metrics/`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
 

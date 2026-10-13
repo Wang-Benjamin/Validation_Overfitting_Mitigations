@@ -25,3 +25,6 @@ results_v2/*/*
 pilots/
 runs_smoke/
 *.tgz
+
+# IDE settings
+.idea/
