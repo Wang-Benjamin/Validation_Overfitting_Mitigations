@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import threading
+import time
 from typing import Any, Callable, Mapping, Sequence
 
 from ..llm.client import _read_output
 from ..utils.io import _atomic_write, _json_bytes
+from ..utils.parallel import parallel_map
 from ..utils.progress import progress
 from .prompts import _MAX_SUMMARY_COMPRESSIONS, _SUMMARY_COMPRESSION_REQUEST
 
@@ -85,6 +88,7 @@ def _summarize_feedback(
     continues after the last saved chunk.
     """
 
+    started = time.monotonic()
     chunks = _feedback_chunks(records, max_chunk_chars)
     state = _load_summary_state(state_path, "rolling", len(chunks)) or {
         "mode": "rolling", "chunk_count": len(chunks), "next_chunk": 1, "memory": "",
@@ -109,39 +113,203 @@ def _summarize_feedback(
             f"summary chunk {chunk_number}/{len(chunks)}: memory {len(memory)} characters"
             + (" (unchanged)" if memory == previous_memory else "")
         )
-        # An over-long memory is first sent back to the summarizer to be
-        # shortened; only a memory that stays too long is an error.
-        for _ in range(_MAX_SUMMARY_COMPRESSIONS):
-            if len(memory) <= max_summary_chars:
-                break
-            progress(
-                f"summary chunk {chunk_number}/{len(chunks)}: memory over {max_summary_chars} "
-                "characters, asking for a shorter version"
-            )
-            result = call(
-                summarizer,
-                domain=domain,
-                current_skill=skill,
-                previous_summary=memory,
-                feedback_chunk=_SUMMARY_COMPRESSION_REQUEST.format(
-                    length=len(memory), limit=max_summary_chars
-                ),
-                chunk_number=chunk_number,
-                total_chunks=len(chunks),
-                max_summary_chars=max_summary_chars,
-            )
-            memory = _read_output(result, "updated_summary")
-        if len(memory) > max_summary_chars:
-            raise ValueError(
-                "training feedback summary exceeded max_summary_chars after "
-                f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts; increase the "
-                "limit or shorten the summarizer response"
-            )
+        memory = _compressed(
+            memory,
+            f"summary chunk {chunk_number}/{len(chunks)}",
+            skill=skill,
+            domain=domain,
+            summarizer=summarizer,
+            call=call,
+            chunk_number=chunk_number,
+            total_chunks=len(chunks),
+            max_summary_chars=max_summary_chars,
+        )
         state.update(next_chunk=chunk_number + 1, memory=memory)
         _save_summary_state(state_path, state)
     if not chunks:
         memory = "No training feedback was provided."
+    progress(f"summary (rolling): {len(chunks)} chunks in {time.monotonic() - started:.1f} s")
     return memory
+
+
+def _compressed(
+    memory: str,
+    label: str,
+    *,
+    skill: str,
+    domain: str,
+    summarizer: Callable[..., Any],
+    call: Callable[..., Any],
+    chunk_number: int,
+    total_chunks: int,
+    max_summary_chars: int,
+) -> str:
+    """Return ``memory`` within ``max_summary_chars``, asking the summarizer to shorten it.
+
+    An over-long memory is first sent back to the summarizer to be shortened;
+    only a memory that stays too long is an error.
+    """
+
+    for _ in range(_MAX_SUMMARY_COMPRESSIONS):
+        if len(memory) <= max_summary_chars:
+            break
+        progress(f"{label}: memory over {max_summary_chars} characters, asking for a shorter version")
+        result = call(
+            summarizer,
+            domain=domain,
+            current_skill=skill,
+            previous_summary=memory,
+            feedback_chunk=_SUMMARY_COMPRESSION_REQUEST.format(length=len(memory), limit=max_summary_chars),
+            chunk_number=chunk_number,
+            total_chunks=total_chunks,
+            max_summary_chars=max_summary_chars,
+        )
+        memory = _read_output(result, "updated_summary")
+    if len(memory) > max_summary_chars:
+        raise ValueError(
+            "training feedback summary exceeded max_summary_chars after "
+            f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts; increase the "
+            "limit or shorten the summarizer response"
+        )
+    return memory
+
+
+def _merge_groups(summaries: Sequence[str], budget: int) -> list[list[int]]:
+    """Pack consecutive summaries into groups of at least two within ``budget`` characters.
+
+    A group may exceed the budget only to reach two members, so every level
+    of merging makes progress. A last summary left alone forms its own group
+    and passes to the next level unmerged.
+    """
+
+    groups: list[list[int]] = []
+    current: list[int] = []
+    size = 0
+    for index, summary in enumerate(summaries):
+        if len(current) >= 2 and size + len(summary) > budget:
+            groups.append(current)
+            current, size = [], 0
+        current.append(index)
+        size += len(summary)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _summarize_map_reduce(
+    skill: str,
+    records: list[dict],
+    domain: str,
+    *,
+    summarizer: Callable[..., Any],
+    merger: Callable[..., Any],
+    call: Callable[..., Any],
+    max_chunk_chars: int,
+    max_summary_chars: int,
+    threads: int,
+    state_path: Path | None = None,
+) -> str:
+    """Summarize every chunk concurrently, then merge the summaries into one.
+
+    Each chunk is summarized on its own (the summary instruction with an empty
+    previous memory). The chunk summaries are then merged in groups that fit
+    in ``max_chunk_chars``, level by level, until one summary remains. Every
+    summary, including merged ones, obeys ``max_summary_chars`` and the same
+    compression rule. With ``state_path``, every chunk summary and merge result
+    is saved as soon as it exists and a restart reuses them.
+    """
+
+    chunks = _feedback_chunks(records, max_chunk_chars)
+    if not chunks:
+        return "No training feedback was provided."
+    state = _load_summary_state(state_path, "map_reduce", len(chunks)) or {
+        "mode": "map_reduce", "chunk_count": len(chunks), "map": {}, "merge": [],
+    }
+    lock = threading.Lock()
+
+    def remember(key: str, index: int, text: str) -> None:
+        with lock:
+            if key == "map":
+                state["map"][str(index)] = text
+            else:
+                level = int(key)
+                while len(state["merge"]) <= level:
+                    state["merge"].append({})
+                state["merge"][level][str(index)] = text
+            _save_summary_state(state_path, state)
+
+    def summarize_chunk(chunk_number: int) -> str:
+        cached = state["map"].get(str(chunk_number))
+        if cached is not None:
+            return cached
+        result = call(
+            summarizer,
+            domain=domain,
+            current_skill=skill,
+            previous_summary="",
+            feedback_chunk=chunks[chunk_number - 1],
+            chunk_number=chunk_number,
+            total_chunks=len(chunks),
+            max_summary_chars=max_summary_chars,
+        )
+        summary = _compressed(
+            _read_output(result, "updated_summary"),
+            f"summary chunk {chunk_number}/{len(chunks)}",
+            skill=skill, domain=domain, summarizer=summarizer, call=call,
+            chunk_number=chunk_number, total_chunks=len(chunks), max_summary_chars=max_summary_chars,
+        )
+        remember("map", chunk_number, summary)
+        return summary
+
+    started = time.monotonic()
+    summaries = parallel_map(summarize_chunk, list(range(1, len(chunks) + 1)), threads)
+    progress(
+        f"summary map: {len(chunks)} chunks in {time.monotonic() - started:.1f} s "
+        f"({min(threads, len(chunks))} concurrent requests)"
+    )
+
+    level = 0
+    while len(summaries) > 1:
+        started = time.monotonic()
+        groups = _merge_groups(summaries, max_chunk_chars)
+        saved = state["merge"][level] if level < len(state["merge"]) else {}
+
+        def merge_group(group_index: int, level: int = level, groups=groups, summaries=summaries,
+                        saved=saved) -> str:
+            members = groups[group_index]
+            if len(members) == 1:
+                return summaries[members[0]]
+            cached = saved.get(str(group_index))
+            if cached is not None:
+                return cached
+            partial = "\n\n".join(
+                f"[Partial memory {position} of {len(members)}]\n{summaries[member]}"
+                for position, member in enumerate(members, start=1)
+            )
+            result = call(
+                merger,
+                domain=domain,
+                current_skill=skill,
+                partial_summaries=partial,
+                partial_count=len(members),
+                max_summary_chars=max_summary_chars,
+            )
+            merged = _compressed(
+                _read_output(result, "merged_summary"),
+                f"summary merge level {level + 1} group {group_index + 1}/{len(groups)}",
+                skill=skill, domain=domain, summarizer=summarizer, call=call,
+                chunk_number=len(chunks), total_chunks=len(chunks), max_summary_chars=max_summary_chars,
+            )
+            remember(str(level), group_index, merged)
+            return merged
+
+        summaries = parallel_map(merge_group, list(range(len(groups))), threads)
+        progress(
+            f"summary merge level {level + 1}: {len(groups)} groups -> {len(summaries)} summaries "
+            f"in {time.monotonic() - started:.1f} s"
+        )
+        level += 1
+    return summaries[0]
 
 
 def _load_summary_state(path: Path | None, mode: str, chunk_count: int) -> dict[str, Any] | None:

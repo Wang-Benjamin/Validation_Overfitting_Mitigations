@@ -35,5 +35,8 @@ candidate_count: 4
 # Folders under results/ were written by older code and are not resumed.
 output_dir: results_v2
 max_feedback_chars: 24000
+# map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
+# rolling: fold chunks into one memory in order (the original protocol).
+summary_mode: map_reduce
 train_examples: 1000
 train_sampling: per_epoch

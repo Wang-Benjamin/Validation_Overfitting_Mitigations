@@ -13,8 +13,17 @@ from typing import Any, Callable
 
 from ..llm.client import _predictor, _read_output, _require_dspy
 from ..utils.progress import progress
-from .feedback import _summarize_feedback
-from .prompts import _DUPLICATE_RETRY_NOTE, _PROPOSAL_INSTRUCTIONS, _SUMMARY_INSTRUCTIONS
+from ..config import SUMMARY_MODES
+from ..evaluation.evaluate import _num_threads
+from .feedback import _summarize_feedback, _summarize_map_reduce
+from .prompts import (
+    _DUPLICATE_RETRY_NOTE,
+    _MERGE_INSTRUCTIONS,
+    _PROPOSAL_INSTRUCTIONS,
+    _SUMMARY_INSTRUCTIONS,
+)
+
+_MERGE_SIGNATURE = "domain, current_skill, partial_summaries, partial_count, max_summary_chars -> merged_summary"
 
 
 def _write_candidates(
@@ -142,6 +151,7 @@ def _skill_proposer_program(
                     _PROPOSAL_INSTRUCTIONS,
                 )
             )
+            self.merger = dspy.Predict(dspy.Signature(_MERGE_SIGNATURE, _MERGE_INSTRUCTIONS))
 
         def forward(self, skill: str, records: list[dict], count: int, domain: str) -> Any:
             context = dspy.context(lm=lm) if lm is not None else nullcontext()
@@ -164,7 +174,13 @@ def _skill_proposer_program(
 
 
 class SkillProposer:
-    """Fold all training feedback into memory, then propose replacement skills."""
+    """Summarize all training feedback, then propose replacement skills.
+
+    ``summary_mode`` ``map_reduce`` (default) summarizes the feedback chunks
+    concurrently on ``threads`` threads (default ``VO_NUM_THREADS``) and
+    merges the summaries; ``rolling`` folds the chunks into one memory in
+    order, as the original experiment did.
+    """
 
     def __init__(
         self,
@@ -172,6 +188,9 @@ class SkillProposer:
         *,
         summary_predictor: Callable[..., Any] | None = None,
         proposal_predictor: Callable[..., Any] | None = None,
+        merge_predictor: Callable[..., Any] | None = None,
+        summary_mode: str = "map_reduce",
+        threads: int | None = None,
         max_feedback_chars: int = 24_000,
         max_chunk_chars: int | None = None,
         max_summary_chars: int = 12_000,
@@ -185,6 +204,12 @@ class SkillProposer:
             raise ValueError("max_summary_chars must be positive")
         if max_duplicate_retries < 0:
             raise ValueError("max_duplicate_retries cannot be negative")
+        if summary_mode not in SUMMARY_MODES:
+            raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
+        if threads is not None and threads < 1:
+            raise ValueError("threads must be positive")
+        self.summary_mode = summary_mode
+        self.threads = threads
         self.lm = lm
         self.max_chunk_chars = max_chunk_chars
         self.max_summary_chars = max_summary_chars
@@ -201,6 +226,8 @@ class SkillProposer:
             )
             self.summary_predictor = self.program.summarizer
             self.proposal_predictor = self.program.candidate_generator
+            self._merge_predictor = self.program.merger
+            self._merge_uses_dspy = True
         else:
             self.summary_predictor = (
                 summary_predictor
@@ -218,19 +245,32 @@ class SkillProposer:
                     _PROPOSAL_INSTRUCTIONS,
                 )
             )
+            # Built on first use, so injected test predictors never import DSPy.
+            self._merge_predictor = merge_predictor
+            self._merge_uses_dspy = merge_predictor is None
+
+    @property
+    def merge_predictor(self) -> Callable[..., Any]:
+        if self._merge_predictor is None:
+            self._merge_predictor = _predictor(_MERGE_SIGNATURE, _MERGE_INSTRUCTIONS)
+        return self._merge_predictor
 
     def _call(self, predictor: Callable[..., Any], uses_dspy: bool, **kwargs: Any) -> Any:
         context = _require_dspy().context(lm=self.lm) if uses_dspy and self.lm is not None else nullcontext()
         with context:
             return predictor(**kwargs)
 
+    def _merge(self, **kwargs: Any) -> Any:
+        return self._call(self.merge_predictor, self._merge_uses_dspy, **kwargs)
+
     def _call_predictor(self, predictor: Callable[..., Any], **kwargs: Any) -> Any:
         # Each call enters its own DSPy context, so calls may run on any thread.
-        uses_dspy = (
-            self._summary_uses_dspy
-            if predictor is self.summary_predictor
-            else self._proposal_uses_dspy
-        )
+        if predictor == self._merge:
+            return predictor(**kwargs)
+        if predictor is self.summary_predictor:
+            uses_dspy = self._summary_uses_dspy
+        else:
+            uses_dspy = self._proposal_uses_dspy
         return self._call(predictor, uses_dspy, **kwargs)
 
     def summarize(
@@ -239,14 +279,27 @@ class SkillProposer:
         """Summarize the training feedback; ``state_path`` makes it resumable."""
 
         _check_proposal_inputs(skill, records, 1, domain)
-        return _summarize_feedback(
+        if self.summary_mode == "rolling":
+            return _summarize_feedback(
+                skill,
+                records,
+                domain,
+                summarizer=self.summary_predictor,
+                call=self._call_predictor,
+                max_chunk_chars=self.max_chunk_chars,
+                max_summary_chars=self.max_summary_chars,
+                state_path=state_path,
+            )
+        return _summarize_map_reduce(
             skill,
             records,
             domain,
             summarizer=self.summary_predictor,
+            merger=self._merge,
             call=self._call_predictor,
             max_chunk_chars=self.max_chunk_chars,
             max_summary_chars=self.max_summary_chars,
+            threads=self.threads or _num_threads(),
             state_path=state_path,
         )
 

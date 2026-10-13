@@ -27,6 +27,7 @@ class ProposerTests(unittest.TestCase):
             return {"skill_document": f"complete-skill-{kwargs['candidate_number']}"}
 
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=summarize,
             proposal_predictor=propose,
             max_feedback_chars=256,
@@ -82,6 +83,7 @@ class ProposerTests(unittest.TestCase):
             return {"updated_summary": "x" * 50}
 
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=summarize,
             proposal_predictor=lambda **kw: {"skill_document": "skill"},
             max_summary_chars=20,
@@ -100,6 +102,7 @@ class ProposerTests(unittest.TestCase):
             return {"updated_summary": "x" * 50}
 
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=summarize,
             proposal_predictor=lambda **kw: {"skill_document": "skill"},
             max_summary_chars=20,
@@ -109,7 +112,7 @@ class ProposerTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
     def test_rejects_explicit_validation_record(self) -> None:
-        proposer = SkillProposer(summary_predictor=lambda **kw: None, proposal_predictor=lambda **kw: None)
+        proposer = SkillProposer(summary_mode="rolling", summary_predictor=lambda **kw: None, proposal_predictor=lambda **kw: None)
         with self.assertRaisesRegex(ValueError, "not from the training split"):
             proposer.propose(
                 "",
@@ -120,6 +123,7 @@ class ProposerTests(unittest.TestCase):
 
     def test_incomplete_candidate_is_an_error(self) -> None:
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=lambda **kw: {"updated_summary": "patterns"},
             proposal_predictor=lambda **kw: {"skill_document": ""},
         )
@@ -138,6 +142,7 @@ class ProposerTests(unittest.TestCase):
             return {"skill_document": f"skill-{number}"}
 
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=lambda **kw: {"updated_summary": "patterns"},
             proposal_predictor=propose,
         )
@@ -163,6 +168,7 @@ class ProposerTests(unittest.TestCase):
             return {"skill_document": f"skill-{number}-attempt-{kwargs['candidate_attempt']}"}
 
         proposer = SkillProposer(
+            summary_mode="rolling",
             summary_predictor=lambda **kw: {"updated_summary": "patterns"},
             proposal_predictor=propose,
         )

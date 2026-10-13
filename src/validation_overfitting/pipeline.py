@@ -131,7 +131,9 @@ def run_configured(
                     num_retries=model.api_retries,
                 )
                 solver = Solver(lm=solver_lm)
-                proposer = SkillProposer(lm=proposer_lm, max_feedback_chars=config.max_feedback_chars)
+                proposer = SkillProposer(
+                    lm=proposer_lm, max_feedback_chars=config.max_feedback_chars, summary_mode=config.summary_mode
+                )
                 for fraction in fractions:
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
                     store = RunStore(run_dir)
@@ -145,6 +147,7 @@ def run_configured(
                         "epochs": config.epochs,
                         "candidate_count": config.candidate_count,
                         "max_feedback_chars": config.max_feedback_chars,
+                        "summary_mode": config.summary_mode,
                     }
                     if config.train_examples is not None:
                         # Only added when set, so existing full-split runs keep resuming.

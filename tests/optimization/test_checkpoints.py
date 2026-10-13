@@ -47,10 +47,14 @@ class Solver:
         return WRONG
 
 
-def _proposer(clock: Clock) -> SkillProposer:
+def _proposer(clock: Clock, mode: str = "map_reduce") -> SkillProposer:
     def summarize(**kwargs):
         clock.tick()
         return {"updated_summary": f"{kwargs['previous_summary']}|chunk {kwargs['chunk_number']}"[-80:]}
+
+    def merge(**kwargs):
+        clock.tick()
+        return {"merged_summary": f"merged {kwargs['partial_count']}: {kwargs['partial_summaries']}"[:120]}
 
     def write(**kwargs):
         clock.tick()
@@ -59,7 +63,10 @@ def _proposer(clock: Clock) -> SkillProposer:
             return {"skill_document": "improved skill"}
         return {"skill_document": f"{kwargs['current_skill'] or 'empty'} variant {number}"}
 
-    return SkillProposer(summary_predictor=summarize, proposal_predictor=write, max_feedback_chars=200)
+    return SkillProposer(
+        summary_predictor=summarize, proposal_predictor=write, merge_predictor=merge,
+        summary_mode=mode, threads=1, max_feedback_chars=200,
+    )
 
 
 BUNDLE = DatasetBundle(
@@ -76,7 +83,7 @@ SPEC = RunSpec(
 )
 
 
-def _run_until_done(run_dir: Path, clock: Clock) -> int:
+def _run_until_done(run_dir: Path, clock: Clock, mode: str = "map_reduce") -> int:
     """Restart after every kill, as the server scripts do; return the number of kills."""
 
     store = RunStore(run_dir)
@@ -95,7 +102,7 @@ def _run_until_done(run_dir: Path, clock: Clock) -> int:
         try:
             with patch.object(store, "append_event", append_event), \
                  patch.object(store, "save_predictions", save_predictions):
-                run_experiment(BUNDLE, solver=Solver(clock), proposer=_proposer(clock), store=store, spec=SPEC)
+                run_experiment(BUNDLE, solver=Solver(clock), proposer=_proposer(clock, mode), store=store, spec=SPEC)
             return kills
         except Killed:
             kills += 1
@@ -111,19 +118,23 @@ def _files(run_dir: Path) -> dict[str, bytes]:
 
 class CheckpointTests(unittest.TestCase):
     def test_killed_runs_resume_to_the_uninterrupted_result(self):
-        with tempfile.TemporaryDirectory() as temp:
+        for mode in ("map_reduce", "rolling"):
+            with tempfile.TemporaryDirectory() as temp:
+                self._kill_trials(Path(temp), mode)
+
+    def _kill_trials(self, temp: Path, mode: str) -> None:
             reference_clock = Clock()
-            _run_until_done(Path(temp) / "reference", reference_clock)
-            reference = _files(Path(temp) / "reference")
+            _run_until_done(temp / "reference", reference_clock, mode)
+            reference = _files(temp / "reference")
             total = reference_clock.ticks
             self.assertIn("skills/accepted/skill_001.md", reference)
 
             rng = random.Random(7)
-            for trial in range(30):
+            for trial in range(20):
                 kill_at = set(rng.sample(range(1, total + 1), rng.randint(1, 4)))
-                run_dir = Path(temp) / f"trial_{trial}"
-                kills = _run_until_done(run_dir, Clock(kill_at))
-                with self.subTest(trial=trial, kill_at=sorted(kill_at)):
+                run_dir = temp / f"trial_{trial}"
+                kills = _run_until_done(run_dir, Clock(kill_at), mode)
+                with self.subTest(mode=mode, trial=trial, kill_at=sorted(kill_at)):
                     self.assertGreaterEqual(kills, 1)
                     self.assertEqual(_files(run_dir), reference)
                     self.assertFalse(any((run_dir / "checkpoints").glob("*/*")))
@@ -170,7 +181,8 @@ class CheckpointTests(unittest.TestCase):
             store = RunStore(temp)
             restarts = 0
             while store.last_completed_epoch() != 1:
-                proposer = SkillProposer(summary_predictor=summarize, proposal_predictor=write, max_feedback_chars=200)
+                proposer = SkillProposer(summary_predictor=summarize, proposal_predictor=write,
+                                         summary_mode="rolling", max_feedback_chars=200)
                 try:
                     run_experiment(BUNDLE, solver=KillingSolver(Clock()), proposer=proposer, store=store, spec=one_epoch)
                 except Killed:

@@ -10,6 +10,7 @@ from typing import Any
 
 DATASET_NAMES = ("harp",)
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
+SUMMARY_MODES = ("map_reduce", "rolling")
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,9 @@ class ExperimentConfig:
     # None uses the whole training split every epoch (the original protocol).
     train_examples: int | None = None
     train_sampling: str = "fixed"
+    # map_reduce summarizes feedback chunks concurrently and merges them;
+    # rolling folds them into one memory in order (the original protocol).
+    summary_mode: str = "map_reduce"
 
     def __post_init__(self) -> None:
         if not self.models:
@@ -137,6 +141,8 @@ class ExperimentConfig:
             raise ValueError("train_examples must be a positive integer or null")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
+        if self.summary_mode not in SUMMARY_MODES:
+            raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
         if not 0 < self.max_feedback_chars:
             raise ValueError("max_feedback_chars must be positive")
 

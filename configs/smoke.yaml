@@ -32,5 +32,8 @@ validation_fractions: [0.25, 1.0]
 candidate_count: 4
 output_dir: runs_smoke
 max_feedback_chars: 24000
+# map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
+# rolling: fold chunks into one memory in order (the original protocol).
+summary_mode: map_reduce
 train_examples: 20
 train_sampling: per_epoch

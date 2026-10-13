@@ -50,3 +50,17 @@ _PROPOSAL_INSTRUCTIONS = (
     "Produce a distinct candidate for the requested candidate number. "
     "Return only the complete replacement skill document."
 )
+
+
+# Map-reduce summary: chunk summaries use _SUMMARY_INSTRUCTIONS with an empty
+# previous memory; this instruction merges them.
+_MERGE_INSTRUCTIONS = (
+    "Merge partial memories of TRAINING feedback into one compact memory. Each "
+    "partial memory summarizes a different part of the same training feedback. "
+    "Keep every concrete, generalizable lesson and failure mode; combine lessons "
+    "that say the same thing, keeping the most specific wording, and favor "
+    "lessons that recur across partial memories. Do not memorize reference "
+    "answers or copy examples into the skill. The merged memory must be at most "
+    "max_summary_chars characters, so drop the least useful lessons instead of "
+    "exceeding it."
+)
