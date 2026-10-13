@@ -91,7 +91,7 @@ def _summarize_feedback(
     started = time.monotonic()
     chunks = _feedback_chunks(records, max_chunk_chars)
     state = _load_summary_state(state_path, "rolling", len(chunks)) or {
-        "mode": "rolling", "chunk_count": len(chunks), "next_chunk": 1, "memory": "",
+        "mode": "rolling", "chunk_count": len(chunks), "next_chunk": 1, "memory": "", "steps": [],
     }
     memory = state["memory"]
     for chunk_number, chunk in enumerate(chunks, start=1):
@@ -125,6 +125,7 @@ def _summarize_feedback(
             max_summary_chars=max_summary_chars,
         )
         state.update(next_chunk=chunk_number + 1, memory=memory)
+        state["steps"].append({"chunk": chunk_number, "summary": memory})
         _save_summary_state(state_path, state)
     if not chunks:
         memory = "No training feedback was provided."
@@ -227,7 +228,7 @@ def _summarize_map_reduce(
     }
     lock = threading.Lock()
 
-    def remember(key: str, index: int, text: str) -> None:
+    def remember(key: str, index: int, text: str, members: list[int] | None = None) -> None:
         with lock:
             if key == "map":
                 state["map"][str(index)] = text
@@ -235,7 +236,7 @@ def _summarize_map_reduce(
                 level = int(key)
                 while len(state["merge"]) <= level:
                     state["merge"].append({})
-                state["merge"][level][str(index)] = text
+                state["merge"][level][str(index)] = {"members": members, "summary": text}
             _save_summary_state(state_path, state)
 
     def summarize_chunk(chunk_number: int) -> str:
@@ -281,7 +282,7 @@ def _summarize_map_reduce(
                 return summaries[members[0]]
             cached = saved.get(str(group_index))
             if cached is not None:
-                return cached
+                return cached["summary"]
             partial = "\n\n".join(
                 f"[Partial memory {position} of {len(members)}]\n{summaries[member]}"
                 for position, member in enumerate(members, start=1)
@@ -300,7 +301,7 @@ def _summarize_map_reduce(
                 skill=skill, domain=domain, summarizer=summarizer, call=call,
                 chunk_number=len(chunks), total_chunks=len(chunks), max_summary_chars=max_summary_chars,
             )
-            remember(str(level), group_index, merged)
+            remember(str(level), group_index, merged, [member + 1 for member in members])
             return merged
 
         summaries = parallel_map(merge_group, list(range(len(groups))), threads)
@@ -327,3 +328,26 @@ def _load_summary_state(path: Path | None, mode: str, chunk_count: int) -> dict[
 def _save_summary_state(path: Path | None, state: Mapping[str, Any]) -> None:
     if path is not None:
         _atomic_write(path, _json_bytes(dict(state)))
+
+
+def summary_steps(state_path: Path) -> list[dict[str, Any]]:
+    """Every intermediate summary saved in a summary state, in order.
+
+    Rolling: one step per chunk. Map-reduce: every chunk summary, then every
+    merge, by level and group; ``members`` are the 1-based positions of the
+    merged summaries in the level below.
+    """
+
+    if not state_path.exists():
+        return []
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    if state["mode"] == "rolling":
+        return [{"phase": "rolling", **step} for step in state.get("steps", [])]
+    steps: list[dict[str, Any]] = [
+        {"phase": "map", "chunk": int(chunk), "summary": summary}
+        for chunk, summary in sorted(state["map"].items(), key=lambda item: int(item[0]))
+    ]
+    for level, groups in enumerate(state["merge"], start=1):
+        for group, entry in sorted(groups.items(), key=lambda item: int(item[0])):
+            steps.append({"phase": "merge", "level": level, "group": int(group) + 1, **entry})
+    return steps

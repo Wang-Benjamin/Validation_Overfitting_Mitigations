@@ -158,6 +158,14 @@ class RunStore:
     ) -> list[dict[str, Any]]:
         return _load_jsonl(self._predictions_path(split, epoch, candidate_index))
 
+    def save_summary(self, epoch: int, summary: str, steps: Iterable[Mapping[str, Any]]) -> None:
+        """Save an epoch's final feedback summary and every intermediate summary."""
+
+        stem = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_summary"
+        _save_immutable_bytes(stem.with_suffix(".md"), summary.encode("utf-8"))
+        data = b"".join(_json_bytes(dict(step)) for step in steps)
+        _save_immutable_bytes(stem.parent / f"{stem.name}_chunks.jsonl", data)
+
     def _candidate_dir(self, epoch: int) -> Path:
         return self.run_dir / "skills" / "candidates" / f"epoch_{self._index(epoch, 'epoch', 1):03d}"
 

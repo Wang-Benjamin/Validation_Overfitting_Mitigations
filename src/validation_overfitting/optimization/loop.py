@@ -17,6 +17,7 @@ from ..evaluation.evaluate import evaluate_pass
 from ..results.checkpoints import StageCheckpoint
 from ..results.store import RunStore
 from ..utils.progress import progress
+from .feedback import summary_steps
 from .proposer import _candidate_texts
 
 
@@ -108,11 +109,18 @@ def _propose(
     count: int,
     domain: str,
     checkpoint: StageCheckpoint,
+    store: RunStore,
+    epoch: int,
 ) -> list[str]:
-    """Summarize then write candidates, resuming the summary from its checkpoint when supported."""
+    """Summarize then write candidates, resuming the summary from its checkpoint when supported.
+
+    The final and intermediate summaries are saved under ``train/`` before the
+    candidates are written.
+    """
 
     if hasattr(proposer, "summarize") and hasattr(proposer, "write_candidates"):
         summary = proposer.summarize(skill, records, domain, state_path=checkpoint.summary_state)
+        store.save_summary(epoch, summary, summary_steps(checkpoint.summary_state))
         return proposer.write_candidates(skill, summary, count, domain)
     return proposer.propose(skill, records, count, domain)
 
@@ -278,7 +286,7 @@ def run_experiment(
                 f"then writing {spec.candidate_count} candidate skills"
             )
             candidates = _candidate_texts(
-                _propose(proposer, current_skill, train_records, spec.candidate_count, bundle.name, checkpoint),
+                _propose(proposer, current_skill, train_records, spec.candidate_count, bundle.name, checkpoint, store, epoch),
                 spec.candidate_count,
             )
             # Saved before scoring: the proposer samples, so regenerating after

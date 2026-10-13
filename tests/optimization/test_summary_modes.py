@@ -141,3 +141,46 @@ class SummaryModeConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SavedSummaryTests(unittest.TestCase):
+    def _run(self, mode: str, temp: str):
+        from fakes import FakeSolver, _example
+        from validation_overfitting.datasets.base import DatasetBundle
+        from validation_overfitting.optimization.loop import RunSpec, run_experiment
+        from validation_overfitting.optimization.proposer import SkillProposer
+        from validation_overfitting.results.store import RunStore
+
+        recorder = Recorder()
+        proposer = SkillProposer(
+            summary_predictor=recorder.summarize, merge_predictor=recorder.merge, summary_mode=mode,
+            proposal_predictor=lambda **kwargs: {"skill_document": f"skill {kwargs['candidate_number']}"},
+            max_feedback_chars=150, threads=1,
+        )
+        bundle = DatasetBundle(
+            name="harp", train=tuple(_example("train", index) for index in range(5)),
+            validation=(_example("validation", 0),), test=(_example("test", 0),), revision="fixture", seed=0,
+        )
+        store = RunStore(temp)
+        run_experiment(bundle, solver=FakeSolver(), proposer=proposer, store=store,
+                       spec=RunSpec(model="m", dataset="harp", seed=0, validation_fraction=1.0, epochs=1, candidate_count=2))
+        summary = (Path(temp) / "train" / "epoch_001_summary.md").read_text()
+        steps = [json.loads(line) for line in (Path(temp) / "train" / "epoch_001_summary_chunks.jsonl").read_text().splitlines()]
+        chunks = len(_feedback_chunks(store.load_predictions("train", 1), 150))
+        return summary, steps, chunks
+
+    def test_map_reduce_saves_every_chunk_and_merge_summary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            summary, steps, chunks = self._run("map_reduce", temp)
+        self.assertGreater(chunks, 2)
+        self.assertEqual([step["chunk"] for step in steps if step["phase"] == "map"], list(range(1, chunks + 1)))
+        merges = [step for step in steps if step["phase"] == "merge"]
+        self.assertTrue(merges)
+        self.assertEqual(merges[-1]["summary"], summary)
+        self.assertTrue(all(len(step["members"]) >= 2 for step in merges))
+
+    def test_rolling_saves_one_summary_per_chunk(self):
+        with tempfile.TemporaryDirectory() as temp:
+            summary, steps, chunks = self._run("rolling", temp)
+        self.assertEqual([(step["phase"], step["chunk"]) for step in steps], [("rolling", n) for n in range(1, chunks + 1)])
+        self.assertEqual(steps[-1]["summary"], summary)
