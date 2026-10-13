@@ -8,9 +8,11 @@ enter a prompt.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..llm.client import _read_output
+from ..utils.io import _atomic_write, _json_bytes
 from ..utils.progress import progress
 from .prompts import _MAX_SUMMARY_COMPRESSIONS, _SUMMARY_COMPRESSION_REQUEST
 
@@ -73,16 +75,24 @@ def _summarize_feedback(
     call: Callable[..., Any],
     max_chunk_chars: int,
     max_summary_chars: int,
+    state_path: Path | None = None,
 ) -> str:
     """Fold every training record, chunk by chunk, into one rolling memory.
 
     A memory longer than ``max_summary_chars`` is sent back to be shortened
-    up to ``_MAX_SUMMARY_COMPRESSIONS`` times before it is an error.
+    up to ``_MAX_SUMMARY_COMPRESSIONS`` times before it is an error. With
+    ``state_path``, the memory is saved after every chunk and a restart
+    continues after the last saved chunk.
     """
 
     chunks = _feedback_chunks(records, max_chunk_chars)
-    memory = ""
+    state = _load_summary_state(state_path, "rolling", len(chunks)) or {
+        "mode": "rolling", "chunk_count": len(chunks), "next_chunk": 1, "memory": "",
+    }
+    memory = state["memory"]
     for chunk_number, chunk in enumerate(chunks, start=1):
+        if chunk_number < state["next_chunk"]:
+            continue
         previous_memory = memory
         result = call(
             summarizer,
@@ -127,6 +137,25 @@ def _summarize_feedback(
                 f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts; increase the "
                 "limit or shorten the summarizer response"
             )
+        state.update(next_chunk=chunk_number + 1, memory=memory)
+        _save_summary_state(state_path, state)
     if not chunks:
         memory = "No training feedback was provided."
     return memory
+
+
+def _load_summary_state(path: Path | None, mode: str, chunk_count: int) -> dict[str, Any] | None:
+    if path is None or not path.exists():
+        return None
+    state = json.loads(path.read_text(encoding="utf-8"))
+    if state.get("mode") != mode or state.get("chunk_count") != chunk_count:
+        raise ValueError(
+            f"{path} was saved for a {state.get('mode')} summary of {state.get('chunk_count')} chunks, "
+            f"not a {mode} summary of {chunk_count}"
+        )
+    return state
+
+
+def _save_summary_state(path: Path | None, state: Mapping[str, Any]) -> None:
+    if path is not None:
+        _atomic_write(path, _json_bytes(dict(state)))

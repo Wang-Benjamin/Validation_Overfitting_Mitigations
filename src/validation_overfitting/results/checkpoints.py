@@ -1,0 +1,48 @@
+"""Resumable state inside one stage of a run (an epoch, or the baseline).
+
+A stage folder ``checkpoints/<stage>/`` holds one answer log per evaluation
+pass (``<pass>.answers.jsonl``), the proposer's summary state
+(``summary.json``) and the candidate texts (``candidates.json``), which are
+saved before any candidate is scored. Every attempt at the stage shares the
+folder; it is deleted only after the stage's history event is written.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+
+from ..utils.io import _save_immutable_json
+
+
+class StageCheckpoint:
+    def __init__(self, directory: str | Path):
+        self.directory = Path(directory)
+
+    def answers(self, name: str) -> Path:
+        return self.directory / f"{name}.answers.jsonl"
+
+    @property
+    def summary_state(self) -> Path:
+        return self.directory / "summary.json"
+
+    @property
+    def candidates_path(self) -> Path:
+        return self.directory / "candidates.json"
+
+    def load_candidates(self) -> list[str] | None:
+        if not self.candidates_path.exists():
+            return None
+        return list(json.loads(self.candidates_path.read_text(encoding="utf-8"))["candidates"])
+
+    def save_candidates(self, candidates: list[str]) -> None:
+        _save_immutable_json(self.candidates_path, {"candidates": list(candidates)})
+
+    def files(self) -> list[str]:
+        if not self.directory.is_dir():
+            return []
+        return sorted(path.name for path in self.directory.iterdir() if path.is_file())
+
+    def remove(self) -> None:
+        shutil.rmtree(self.directory, ignore_errors=True)

@@ -8,6 +8,7 @@ allow tests without a model endpoint or DSPy.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any, Callable
 
 from ..llm.client import _predictor, _read_output, _require_dspy
@@ -66,6 +67,17 @@ def _write_candidates(
     return candidates
 
 
+def _check_proposal_inputs(skill: str, records: list[dict], count: int, domain: str) -> None:
+    if not isinstance(skill, str):
+        raise TypeError("skill must be a string")
+    if not isinstance(records, list):
+        raise TypeError("records must be a list")
+    if count <= 0:
+        raise ValueError("count must be positive")
+    if not isinstance(domain, str) or not domain.strip():
+        raise ValueError("domain must be a nonempty string")
+
+
 def _run_proposal(
     skill: str,
     records: list[dict],
@@ -81,14 +93,7 @@ def _run_proposal(
 ) -> tuple[str, list[str]]:
     """Shared skill algorithm for DSPy Modules and injected test predictors."""
 
-    if not isinstance(skill, str):
-        raise TypeError("skill must be a string")
-    if not isinstance(records, list):
-        raise TypeError("records must be a list")
-    if count <= 0:
-        raise ValueError("count must be positive")
-    if not isinstance(domain, str) or not domain.strip():
-        raise ValueError("domain must be a nonempty string")
+    _check_proposal_inputs(skill, records, count, domain)
 
     memory = _summarize_feedback(
         skill,
@@ -219,31 +224,46 @@ class SkillProposer:
         with context:
             return predictor(**kwargs)
 
-    def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
-        if self.program is not None:
-            return self.program(skill=skill, records=records, count=count, domain=domain).candidates
+    def _call_predictor(self, predictor: Callable[..., Any], **kwargs: Any) -> Any:
+        # Each call enters its own DSPy context, so calls may run on any thread.
+        uses_dspy = (
+            self._summary_uses_dspy
+            if predictor is self.summary_predictor
+            else self._proposal_uses_dspy
+        )
+        return self._call(predictor, uses_dspy, **kwargs)
 
-        def call_predictor(predictor: Callable[..., Any], **kwargs: Any) -> Any:
-            uses_dspy = (
-                self._summary_uses_dspy
-                if predictor is self.summary_predictor
-                else self._proposal_uses_dspy
-            )
-            return self._call(predictor, uses_dspy, **kwargs)
+    def summarize(
+        self, skill: str, records: list[dict], domain: str, *, state_path: Path | None = None
+    ) -> str:
+        """Summarize the training feedback; ``state_path`` makes it resumable."""
 
-        _, candidates = _run_proposal(
+        _check_proposal_inputs(skill, records, 1, domain)
+        return _summarize_feedback(
             skill,
             records,
-            count,
             domain,
             summarizer=self.summary_predictor,
-            candidate_generator=self.proposal_predictor,
-            call=call_predictor,
+            call=self._call_predictor,
             max_chunk_chars=self.max_chunk_chars,
             max_summary_chars=self.max_summary_chars,
+            state_path=state_path,
+        )
+
+    def write_candidates(self, skill: str, summary: str, count: int, domain: str) -> list[str]:
+        return _write_candidates(
+            skill,
+            summary,
+            count,
+            domain,
+            candidate_generator=self.proposal_predictor,
+            call=self._call_predictor,
             max_duplicate_retries=self.max_duplicate_retries,
         )
-        return candidates
+
+    def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
+        _check_proposal_inputs(skill, records, count, domain)
+        return self.write_candidates(skill, self.summarize(skill, records, domain), count, domain)
 
 
 def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:

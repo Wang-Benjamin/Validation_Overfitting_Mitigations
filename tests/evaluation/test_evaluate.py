@@ -55,14 +55,14 @@ class DSPyEvaluationTests(unittest.TestCase):
         examples = [_question(0, "harp")]
         solver = FakeDSPySolver({"question-0": "\\boxed{1}"})
         with patch(
-            "validation_overfitting.evaluation.evaluate.grade",
-            return_value=GradeResult(True, {"grader": "fixture-harp"}),
+            "validation_overfitting.evaluation.evaluate.grade_many",
+            return_value=[GradeResult(True, {"grader": "fixture-harp"})],
         ) as mock_grade:
             score, records = _evaluate(examples, solver=solver, skill="harp skill")
         self.assertEqual(score, 1.0)
         self.assertEqual(solver.bindings, [("harp skill", "harp")])
         self.assertEqual(records[0]["details"], {"grader": "fixture-harp"})
-        mock_grade.assert_called_once_with(examples[0], "\\boxed{1}")
+        mock_grade.assert_called_once_with(examples, ["\\boxed{1}"])
 
     def test_metric_failure_and_missing_grade_are_not_counted_as_wrong_answers(self):
         examples = [_question(0)]

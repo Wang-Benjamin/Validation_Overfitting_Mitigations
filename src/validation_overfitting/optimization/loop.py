@@ -13,7 +13,8 @@ from typing import Any, Protocol
 
 from ..datasets.base import DatasetBundle
 from ..datasets.splits import _ids_hash, training_subset, validation_subset
-from ..evaluation.evaluate import _evaluate
+from ..evaluation.evaluate import evaluate_pass
+from ..results.checkpoints import StageCheckpoint
 from ..results.store import RunStore
 from ..utils.progress import progress
 from .proposer import _candidate_texts
@@ -58,6 +59,44 @@ def _completed_epochs(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _open_checkpoint(store: RunStore, stage: str) -> StageCheckpoint:
+    checkpoint = store.checkpoint(stage)
+    if checkpoint.files():
+        store.log_restart({"stage": stage, "checkpoint_files": checkpoint.files()})
+        progress(f"{stage}: resuming from checkpoint {', '.join(checkpoint.files())}")
+    return checkpoint
+
+
+def _remove_finished_checkpoints(store: RunStore, baseline_done: bool, last_epoch: int) -> None:
+    """Delete checkpoints of stages whose history event was written before a crash."""
+
+    root = store.run_dir / "checkpoints"
+    if not root.is_dir():
+        return
+    for directory in root.iterdir():
+        name = directory.name
+        if (name == "baseline" and baseline_done) or (
+            name.startswith("epoch_") and int(name.removeprefix("epoch_")) <= last_epoch
+        ):
+            store.checkpoint(name).remove()
+
+
+def _propose(
+    proposer: ProposerProtocol,
+    skill: str,
+    records: list[dict[str, Any]],
+    count: int,
+    domain: str,
+    checkpoint: StageCheckpoint,
+) -> list[str]:
+    """Summarize then write candidates, resuming the summary from its checkpoint when supported."""
+
+    if hasattr(proposer, "summarize") and hasattr(proposer, "write_candidates"):
+        summary = proposer.summarize(skill, records, domain, state_path=checkpoint.summary_state)
+        return proposer.write_candidates(skill, summary, count, domain)
+    return proposer.propose(skill, records, count, domain)
+
+
 def run_experiment(
     bundle: DatasetBundle,
     *,
@@ -70,7 +109,9 @@ def run_experiment(
 
     This function does not use validation or test records as proposer input.
     A failure stops the run instead of silently converting infrastructure
-    problems into incorrect answers.
+    problems into incorrect answers. Every stage keeps a checkpoint (answers,
+    summary state, candidates), so a restart continues where it stopped and
+    the history equals that of an uninterrupted run.
     """
 
     if spec.dataset != bundle.name:
@@ -110,54 +151,35 @@ def run_experiment(
             # was written but before its history event was appended.
             store.append_event(recovered_baseline)
             history = [recovered_baseline]
-    # A candidate's JSON artifact is written before its history event. Recover
-    # that event if the process stopped in between, so validation access is
-    # still counted when the interrupted epoch is retried.
-    store.reconcile_candidate_events()
-    history = store.load_history()
     baselines = [event for event in history if event.get("record_type") == "baseline"]
     if len(baselines) > 1:
         raise RuntimeError("Run history has more than one baseline")
+    completed = _completed_epochs(history)
+    _remove_finished_checkpoints(store, bool(baselines), int(completed[-1]["epoch"]) if completed else 0)
 
     if baselines:
         baseline = baselines[0]
         baseline_val_accuracy = float(baseline["validation_accuracy"])
         baseline_test_accuracy = float(baseline["test_accuracy"])
-        completed = _completed_epochs(history)
-        last_complete_epoch = int(completed[-1]["epoch"]) if completed else 0
-        orphaned_validation_evaluations = sum(
-            int(event.get("validation_example_count", 0))
-            for event in history
-            if event.get("record_type") == "candidate"
-            and int(event.get("epoch", 0)) > last_complete_epoch
-        )
         if completed:
             latest = completed[-1]
             expected_epochs = list(range(1, int(latest["epoch"]) + 1))
             if [int(event["epoch"]) for event in completed] != expected_epochs:
                 raise RuntimeError("Run history has missing or duplicate completed epochs")
             skill_version = int(latest["skill_version"])
-            current_skill_attempt = int(latest.get("skill_attempt", 0))
             current_skill = store.load_skill(skill_version)
             val_accuracy = float(latest["validation_accuracy"])
             test_accuracy = float(latest["test_accuracy"])
-            cumulative_val_evals = (
-                int(latest["cumulative_validation_evaluations"])
-                + orphaned_validation_evaluations
-            )
+            cumulative_val_evals = int(latest["cumulative_validation_evaluations"])
             far_numerator = int(latest["far_numerator"])
             far_denominator = int(latest["far_denominator"])
             first_epoch = int(latest["epoch"]) + 1
         else:
             skill_version = 0
-            current_skill_attempt = 0
             current_skill = store.load_skill(0)
             val_accuracy = float(baseline["validation_accuracy"])
             test_accuracy = float(baseline["test_accuracy"])
-            cumulative_val_evals = (
-                int(baseline["cumulative_validation_evaluations"])
-                + orphaned_validation_evaluations
-            )
+            cumulative_val_evals = int(baseline["cumulative_validation_evaluations"])
             far_numerator = far_denominator = 0
             first_epoch = 1
     else:
@@ -165,17 +187,17 @@ def run_experiment(
             raise RuntimeError("Run history contains events but no baseline")
         current_skill = ""
         skill_version = 0
-        current_skill_attempt = 0
         store.save_skill(skill_version, current_skill)
+        checkpoint = _open_checkpoint(store, "baseline")
         progress(
             f"baseline: scoring {len(selected_val)} validation and {len(bundle.test)} test problems "
             "with an empty skill"
         )
-        val_accuracy, val_records = _evaluate(
-            selected_val, solver=solver, skill=current_skill
+        val_accuracy, val_records = evaluate_pass(
+            selected_val, solver=solver, skill=current_skill, answer_log=checkpoint.answers("validation")
         )
-        test_accuracy, test_records = _evaluate(
-            bundle.test, solver=solver, skill=current_skill
+        test_accuracy, test_records = evaluate_pass(
+            bundle.test, solver=solver, skill=current_skill, answer_log=checkpoint.answers("test")
         )
         store.save_predictions("validation", 0, val_records)
         store.save_predictions("test", 0, test_records)
@@ -199,6 +221,7 @@ def run_experiment(
         }
         store.save_baseline(baseline_event)
         store.append_event(baseline_event)
+        checkpoint.remove()
         progress(f"baseline done: validation {val_accuracy:.2%}, test {test_accuracy:.2%}")
         far_numerator = far_denominator = 0
         first_epoch = 1
@@ -206,44 +229,37 @@ def run_experiment(
         baseline_test_accuracy = test_accuracy
 
     for epoch in range(first_epoch, spec.epochs + 1):
-        previous_attempts = [
-            int(event.get("attempt", 0))
-            for event in store.load_history()
-            if int(event.get("epoch", -1)) == epoch
-            and event.get("record_type") in {"epoch_attempt_start", "candidate"}
-        ]
-        attempt = max(previous_attempts, default=-1) + 1
-        if attempt > 0:
-            # The abandoned attempt's files still occupy the main folders. Move
-            # them aside before recording this attempt, so a crash during the
-            # move repeats it under the same attempt number.
-            store.quarantine_attempt(epoch, attempt - 1, keep_skill_version=skill_version)
-        store.append_event(
-            {"record_type": "epoch_attempt_start", "epoch": epoch, "attempt": attempt}
-        )
+        checkpoint = _open_checkpoint(store, f"epoch_{epoch:03d}")
         pre_skill_version = skill_version
-        pre_skill_attempt = current_skill_attempt
         pre_val_accuracy = val_accuracy
         pre_test_accuracy = test_accuracy
         epoch_train = training_subset(
             bundle.train, spec.train_examples, seed=spec.seed, epoch=epoch, mode=spec.train_sampling
         )
         progress(
-            f"epoch {epoch}/{spec.epochs} (attempt {attempt}): solving {len(epoch_train)} training problems; "
+            f"epoch {epoch}/{spec.epochs}: solving {len(epoch_train)} training problems; "
             f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
         )
-        train_accuracy, train_records = _evaluate(
-            epoch_train, solver=solver, skill=current_skill
-        )
-        progress(
-            f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
-            f"then writing {spec.candidate_count} candidate skills"
+        train_accuracy, train_records = evaluate_pass(
+            epoch_train, solver=solver, skill=current_skill, answer_log=checkpoint.answers("train")
         )
         store.save_predictions("train", epoch, train_records)
-        candidates = _candidate_texts(
-            proposer.propose(current_skill, train_records, spec.candidate_count, bundle.name),
-            spec.candidate_count,
-        )
+        candidates = checkpoint.load_candidates()
+        if candidates is None:
+            progress(
+                f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
+                f"then writing {spec.candidate_count} candidate skills"
+            )
+            candidates = _candidate_texts(
+                _propose(proposer, current_skill, train_records, spec.candidate_count, bundle.name, checkpoint),
+                spec.candidate_count,
+            )
+            # Saved before scoring: the proposer samples, so regenerating after
+            # a restart would give different candidates.
+            checkpoint.save_candidates(candidates)
+        else:
+            candidates = _candidate_texts(candidates, spec.candidate_count)
+            progress(f"epoch {epoch}: reusing the {len(candidates)} saved candidate skills")
 
         candidate_scores: list[float] = []
         for index, candidate_skill in enumerate(candidates):
@@ -251,13 +267,18 @@ def run_experiment(
                 f"epoch {epoch}: scoring candidate {index + 1}/{len(candidates)} "
                 f"on {len(selected_val)} validation problems"
             )
-            candidate_score, candidate_records = _evaluate(
-                selected_val, solver=solver, skill=candidate_skill
+            candidate_score, candidate_records = evaluate_pass(
+                selected_val,
+                solver=solver,
+                skill=candidate_skill,
+                answer_log=checkpoint.answers(f"candidate_{index:02d}"),
             )
             progress(
                 f"epoch {epoch}: candidate {index + 1} validation {candidate_score:.2%} "
                 f"(to beat: {val_accuracy:.2%})"
             )
+            # Each (candidate, question) pair counts once, however often the
+            # epoch was interrupted.
             cumulative_val_evals += len(selected_val)
             store.save_candidate(
                 epoch,
@@ -266,7 +287,6 @@ def run_experiment(
                 candidate_score,
                 predictions=candidate_records,
                 metadata={"incumbent_skill_version": pre_skill_version},
-                attempt=attempt,
             )
             candidate_scores.append(candidate_score)
 
@@ -278,14 +298,13 @@ def run_experiment(
                 f"epoch {epoch}: accepted candidate {best_index + 1}; "
                 f"scoring {len(bundle.test)} test problems"
             )
-            next_test_accuracy, test_records = _evaluate(
-                bundle.test, solver=solver, skill=candidate_skill
+            next_test_accuracy, test_records = evaluate_pass(
+                bundle.test, solver=solver, skill=candidate_skill, answer_log=checkpoint.answers("test")
             )
             skill_version += 1
             store.save_skill(skill_version, candidate_skill)
             store.save_predictions("test", epoch, test_records)
             current_skill = candidate_skill
-            current_skill_attempt = attempt
             val_accuracy = candidate_scores[best_index]
             test_accuracy = next_test_accuracy
             far_denominator += 1
@@ -295,16 +314,13 @@ def run_experiment(
         event = {
             "record_type": "epoch",
             "epoch": epoch,
-            "attempt": attempt,
             "model": spec.model,
             "dataset": spec.dataset,
             "seed": spec.seed,
             "validation_fraction": spec.validation_fraction,
             "validation_size": len(selected_val),
             "pre_skill_version": pre_skill_version,
-            "pre_skill_attempt": pre_skill_attempt,
             "skill_version": skill_version,
-            "skill_attempt": current_skill_attempt,
             "train_accuracy": train_accuracy,
             "validation_accuracy": val_accuracy,
             "test_accuracy": test_accuracy,
@@ -325,6 +341,7 @@ def run_experiment(
             event["train_size"] = len(epoch_train)
             event["train_ids_sha256"] = _ids_hash(epoch_train)
         store.append_event(event)
+        checkpoint.remove()
         progress(
             f"epoch {epoch} done: validation {val_accuracy:.2%}, test {test_accuracy:.2%} "
             f"({'accepted a new skill' if accepted else 'kept the previous skill'})"

@@ -1,4 +1,4 @@
-"""The run-folder layout: run paths, abandoned attempts under _incomplete/, and dataset_info.json."""
+"""The run-folder layout: run paths, the layout version, and dataset_info.json."""
 
 from __future__ import annotations
 
@@ -42,39 +42,6 @@ class RunLayoutTests(unittest.TestCase):
         self.assertEqual(summary_directory("results"), Path("results/summary"))
         with self.assertRaisesRegex(ValueError, "Unsafe artifact identifier"):
             run_directory("results", "openai/Qwen", "harp", 0, 1.0)
-
-    def test_quarantine_moves_only_the_abandoned_epoch(self):
-        store = RunStore(self.root / "run")
-        store.save_skill(0, "")
-        store.save_predictions("test", 0, [{"id": "t"}])
-        store.save_predictions("train", 1, [{"id": "a"}])
-        event = store.save_candidate(1, 0, "candidate", 0.5, predictions=[{"id": "v"}])
-        store.save_skill(1, "candidate")
-        store.save_predictions("test", 1, [{"id": "t"}])
-
-        moved = store.quarantine_attempt(1, 0, keep_skill_version=0)
-        abandoned = store.incomplete_dir(1, 0)
-        self.assertEqual(
-            sorted(path.relative_to(abandoned).as_posix() for path in moved),
-            [
-                "skills/accepted/skill_001.md",
-                "skills/candidates/epoch_001/candidate_00.json",
-                "skills/candidates/epoch_001/candidate_00.md",
-                "test/epoch_001.jsonl",
-                "train/epoch_001.jsonl",
-                "validation/epoch_001_candidate_00.jsonl",
-            ],
-        )
-        self.assertEqual(store.load_skill(0), "")
-        self.assertEqual(store.load_predictions("test", 0), [{"id": "t"}])
-        self.assertEqual(store.load_predictions("train", 1), [])
-        self.assertEqual(store.candidate_artifact(event).read_text(), "candidate")
-        self.assertEqual(store.candidate_artifact(event, "predictions_path").parent.name, "validation")
-        self.assertEqual(store.quarantine_attempt(1, 0, keep_skill_version=0), [])
-
-        store.save_predictions("train", 1, [{"id": "retry"}])
-        with self.assertRaisesRegex(ValueError, "already exists"):
-            store.quarantine_attempt(1, 0, keep_skill_version=0)
 
     def test_dataset_info_is_shared_by_every_run_seed(self):
         bundles = [load_dataset_bundle("harp", seed, rows_by_split={"raw": _fixture_rows()}) for seed in (0, 1)]

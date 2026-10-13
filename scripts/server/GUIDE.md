@@ -135,11 +135,12 @@ Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/see
 | `skills/candidates/epoch_NNN/` | Every candidate skill of an epoch and its validation score |
 | `train/`, `validation/`, `test/` | Every answer and whether it was correct, per epoch (and per candidate on validation) |
 | `plots/` | Figures, updated after each epoch |
-| `_incomplete/attempt_NN/epoch_NNN/` | Files of an epoch that was interrupted and then retried |
+| `checkpoints/<stage>/` | Resumable state of an unfinished epoch (answers so far, summary state, candidates); deleted when the epoch completes |
+| `metrics/restarts.jsonl` | One line per stage that resumed from a checkpoint |
 
 `results/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results/summary/`.
 
-**Resuming:** results are saved after every completed epoch. Running the same `03_run.sh` command again continues from the last completed epoch; an unfinished epoch starts over, and its earlier files move to `_incomplete/`.
+**Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running the same `03_run.sh` command again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
 
 **Back up before the server resets:** run `05_backup.sh` and download the file. After a reset, put it back with `06_restore.sh` before starting the experiment.
 

@@ -14,6 +14,7 @@ from typing import Any
 from ..datasets.base import DatasetBundle
 from ..datasets.splits import _ids_hash
 from ..utils.hashing import _safe_token
+from .checkpoints import StageCheckpoint
 from ..utils.io import (
     _atomic_write,
     _json_bytes,
@@ -41,15 +42,13 @@ class RunStore:
         validation/epoch_000.jsonl, validation/epoch_EEE_candidate_CC.jsonl
         test/epoch_EEE.jsonl
         plots/
-        _incomplete/attempt_NN/epoch_EEE/...
+        checkpoints/<stage>/  (resumable state of an unfinished stage)
 
-    ``metrics/history.jsonl`` contains chronological baseline, epoch-attempt,
-    candidate, and completed-epoch records. Completed-epoch events are the
-    durable checkpoint boundary used by ``last_completed_epoch``. The main
-    folders hold the files of the latest attempt of each epoch; when an
-    interrupted epoch is retried, :meth:`quarantine_attempt` first moves the
-    abandoned attempt's files to ``_incomplete/attempt_NN/epoch_EEE/`` under
-    the same relative paths.
+    ``metrics/history.jsonl`` contains chronological baseline, candidate, and
+    completed-epoch records; it is identical whether or not the run was
+    interrupted. Completed-epoch events are the durable boundary used by
+    ``last_completed_epoch``. Restarts are logged separately in
+    ``metrics/restarts.jsonl``.
     """
 
     def __init__(self, run_dir: str | Path):
@@ -101,6 +100,18 @@ class RunStore:
 
     def load_history(self) -> list[dict[str, Any]]:
         return _load_jsonl(self.history_path)
+
+    def checkpoint(self, stage: str) -> StageCheckpoint:
+        """Resumable state of one stage: ``baseline`` or ``epoch_NNN``."""
+
+        return StageCheckpoint(self.run_dir / "checkpoints" / _safe_token(stage))
+
+    def log_restart(self, record: Mapping[str, Any]) -> Path:
+        """Note that a stage resumed from a checkpoint, outside the history."""
+
+        path = self.run_dir / "metrics" / "restarts.jsonl"
+        existing = path.read_bytes() if path.exists() else b""
+        return _atomic_write(path, existing + _json_bytes(dict(record)))
 
     def last_completed_epoch(self) -> int | None:
         epochs = [
@@ -158,12 +169,13 @@ class RunStore:
         score: float | None,
         predictions: Iterable[Mapping[str, Any]] | None = None,
         metadata: Mapping[str, Any] | None = None,
-        attempt: int = 0,
     ) -> dict[str, Any]:
+        """Save a scored candidate and its history event; repeating it is a no-op."""
+
         stem = f"candidate_{self._index(index, 'candidate index'):02d}"
         directory = self._candidate_dir(epoch)
         reserved = {
-            "record_type", "epoch", "attempt", "candidate_index", "validation_accuracy",
+            "record_type", "epoch", "candidate_index", "validation_accuracy",
             "skill_path", "predictions_path", "validation_example_count",
         }
         if metadata and reserved.intersection(metadata):
@@ -174,7 +186,6 @@ class RunStore:
         event: dict[str, Any] = {
             "record_type": "candidate",
             "epoch": epoch,
-            "attempt": attempt,
             "candidate_index": index,
             "validation_accuracy": score,
             "skill_path": skill_path.relative_to(self.run_dir).as_posix(),
@@ -191,87 +202,14 @@ class RunStore:
             row for row in self.load_history()
             if row.get("record_type") == "candidate"
             and int(row.get("epoch", -1)) == epoch
-            and int(row.get("attempt", 0)) == attempt
             and int(row.get("candidate_index", -1)) == index
         ]
         if existing:
             if len(existing) != 1 or existing[0] != event:
-                raise ValueError(f"Conflicting candidate event for epoch {epoch}, attempt {attempt}, index {index}")
+                raise ValueError(f"Conflicting candidate event for epoch {epoch}, index {index}")
             return event
         self.append_event(event)
         return event
-
-    def reconcile_candidate_events(self) -> int:
-        """Recover candidate events whose artifact committed before history append."""
-
-        recovered = 0
-        known = {
-            (int(row["epoch"]), int(row.get("attempt", 0)), int(row["candidate_index"]))
-            for row in self.load_history()
-            if row.get("record_type") == "candidate"
-        }
-        for path in sorted((self.run_dir / "skills" / "candidates").glob("epoch_*/candidate_*.json")):
-            event = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(event, dict) or event.get("record_type") != "candidate":
-                raise ValueError(f"Invalid candidate artifact: {path}")
-            key = (int(event["epoch"]), int(event.get("attempt", 0)), int(event["candidate_index"]))
-            if key in known:
-                continue
-            for artifact_key in ("skill_path", "predictions_path"):
-                relative = event.get(artifact_key)
-                if relative and not (self.run_dir / relative).exists():
-                    raise ValueError(f"Missing candidate {artifact_key} for {path}")
-            self.append_event(event)
-            known.add(key)
-            recovered += 1
-        return recovered
-
-    def incomplete_dir(self, epoch: int, attempt: int) -> Path:
-        return (
-            self.run_dir / "_incomplete" / f"attempt_{self._index(attempt, 'attempt'):02d}"
-            / f"epoch_{self._index(epoch, 'epoch', 1):03d}"
-        )
-
-    def quarantine_attempt(self, epoch: int, attempt: int, *, keep_skill_version: int) -> list[Path]:
-        """Move an abandoned attempt's files of ``epoch`` to ``_incomplete/``.
-
-        Moves that epoch's training, validation-candidate and test predictions,
-        its candidate skills, and accepted skills newer than
-        ``keep_skill_version``. Returns the new paths. Call it before the
-        retry writes anything, so the main folders hold only the retry.
-        """
-
-        epoch_name = f"epoch_{self._index(epoch, 'epoch', 1):03d}"
-        sources: list[Path] = [
-            self.run_dir / "train" / f"{epoch_name}.jsonl",
-            self.run_dir / "test" / f"{epoch_name}.jsonl",
-            *sorted((self.run_dir / "validation").glob(f"{epoch_name}_candidate_*.jsonl")),
-            *sorted(self._candidate_dir(epoch).glob("candidate_*")),
-            *sorted(
-                path for path in (self.run_dir / "skills" / "accepted").glob("skill_*.md")
-                if int(path.stem.removeprefix("skill_")) > keep_skill_version
-            ),
-        ]
-        destination_root = self.incomplete_dir(epoch, attempt)
-        moved: list[Path] = []
-        for source in sources:
-            if not source.exists():
-                continue
-            destination = destination_root / source.relative_to(self.run_dir)
-            if destination.exists():
-                raise ValueError(f"Cannot move {source}: {destination} already exists")
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            source.replace(destination)
-            moved.append(destination)
-        return moved
-
-    def candidate_artifact(self, event: Mapping[str, Any], key: str = "skill_path") -> Path:
-        """Locate a candidate event's file, in the main folders or under ``_incomplete/``."""
-
-        relative = event[key]
-        moved = self.incomplete_dir(int(event["epoch"]), int(event.get("attempt", 0))) / relative
-        return moved if moved.exists() else self.run_dir / relative
-
 
 def _epoch_rows(store: RunStore) -> list[dict[str, Any]]:
     rows = [row for row in store.load_history() if row.get("record_type") == "epoch"]
