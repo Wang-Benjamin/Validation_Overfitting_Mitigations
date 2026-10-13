@@ -248,8 +248,9 @@ class RunnerTests(unittest.TestCase):
         with patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle):
             estimate = estimate_configured(config)
         self.assertEqual(estimate["total_runs"], 1)
-        # Baseline: two validation + two test. Each epoch: two train +
+        # Shared baseline: two validation + two test. Each epoch: two train +
         # two candidates over two validation examples.
+        self.assertEqual(estimate["shared_baselines"], [{"model": "fixture", "dataset": "harp", "seed": 0, "solver_calls": 4}])
         self.assertEqual(estimate["total_solver_calls_minimum"], 4 + 2 * (2 + 4))
         self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], 20)
 

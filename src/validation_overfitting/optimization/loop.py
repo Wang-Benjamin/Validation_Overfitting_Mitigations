@@ -20,6 +20,7 @@ from ..llm.client import lm_tokens, token_delta
 from ..results.checkpoints import StageCheckpoint
 from ..results.store import RunStore
 from ..utils.progress import progress
+from .baseline import SharedBaseline, ensure_shared_baseline
 from .feedback import summary_steps
 from .proposer import _candidate_texts
 
@@ -173,6 +174,7 @@ def run_experiment(
     store: RunStore,
     spec: RunSpec,
     extend_epochs: int = 0,
+    shared_baseline: SharedBaseline | None = None,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -186,6 +188,10 @@ def run_experiment(
     total number of extra epochs wanted, recorded as ``epochs_extended``
     events, so repeating the same request adds nothing. The run stops after
     ``spec.epochs`` plus all recorded extensions.
+
+    The empty-skill baseline comes from ``shared_baseline``, scored once per
+    (dataset, method, model, seed); without one, it is scored into the run
+    folder's ``baseline/``.
     """
 
     if spec.dataset != bundle.name:
@@ -262,19 +268,14 @@ def run_experiment(
         current_skill = ""
         skill_version = 0
         store.save_skill(skill_version, current_skill)
-        checkpoint = _open_checkpoint(store, "baseline")
-        progress(
-            f"baseline: scoring {len(selected_val)} validation and {len(bundle.test)} test problems "
-            "with an empty skill"
-        )
-        val_accuracy, val_records = evaluate_pass(
-            selected_val, solver=solver, skill=current_skill, answer_log=checkpoint.answers("validation")
-        )
-        test_accuracy, test_records = evaluate_pass(
-            bundle.test, solver=solver, skill=current_skill, answer_log=checkpoint.answers("test")
-        )
-        store.save_predictions("validation", 0, val_records)
-        store.save_predictions("test", 0, test_records)
+        if shared_baseline is None:
+            shared_baseline = ensure_shared_baseline(
+                store.run_dir / "baseline", bundle, solver=solver, model=spec.model, seed=spec.seed
+            )
+        # The shared baseline answered the full validation split; this run's
+        # baseline is its accuracy on the selected questions.
+        val_accuracy = shared_baseline.validation_accuracy(selected_val)
+        test_accuracy = shared_baseline.test_accuracy
         cumulative_val_evals = len(selected_val)
         baseline_event = {
             "record_type": "baseline",
@@ -292,11 +293,11 @@ def run_experiment(
             "far_numerator": 0,
             "far_denominator": 0,
             "far_rate": None,
+            "shared_baseline": shared_baseline.reference(store.run_dir),
         }
         store.save_baseline(baseline_event)
         store.append_event(baseline_event)
-        checkpoint.remove()
-        progress(f"baseline done: validation {val_accuracy:.2%}, test {test_accuracy:.2%}")
+        progress(f"baseline: validation {val_accuracy:.2%} on the selected questions, test {test_accuracy:.2%}")
         far_numerator = far_denominator = 0
         first_epoch = 1
         baseline_val_accuracy = val_accuracy

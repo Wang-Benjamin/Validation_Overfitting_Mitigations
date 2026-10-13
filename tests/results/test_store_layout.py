@@ -11,6 +11,7 @@ from fakes import _fixture_rows
 from validation_overfitting.datasets import load_dataset_bundle
 from validation_overfitting.pipeline import run_directory, summary_directory
 from validation_overfitting.results.store import RunStore, save_dataset_info
+from validation_overfitting.utils.io import _load_jsonl
 
 
 class RunLayoutTests(unittest.TestCase):
@@ -81,7 +82,7 @@ class SlimRecordTests(unittest.TestCase):
             train = store.load_predictions("train", 1)
             self.assertEqual({tuple(sorted(record)) for record in train}, {("answer", "correct", "gold_answer", "id")})
             self.assertEqual(train[0]["gold_answer"], "$1$")
-            baseline_test = store.load_predictions("test", 0)
+            baseline_test = _load_jsonl(Path(temp) / "baseline" / "test.jsonl")
             candidate = store.load_predictions("validation", 1, candidate_index=0)
             accepted_test = store.load_predictions("test", 1)
             for records in (baseline_test, candidate, accepted_test):

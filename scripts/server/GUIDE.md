@@ -130,12 +130,12 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 ---
 ## 5. Saving results and resuming
 
-Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
+Each run's results are in `results_v2/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results_v2/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
 
 | File | Contents |
 |---|---|
 | `config.json`, `manifest.json` | The run's settings, the dataset source, and which problems are in each split |
-| `metrics/baseline.json` | Validation and test accuracy with no skill |
+| `metrics/baseline.json` | Validation and test accuracy with no skill, read from the shared baseline (path and SHA-256 recorded) |
 | `metrics/history.jsonl` | One record per epoch and per candidate skill |
 | `skills/accepted/` | The accepted skills (`skill_000.md` is the empty starting skill) |
 | `skills/candidates/epoch_NNN/` | Every candidate skill of an epoch and its validation score |
@@ -144,7 +144,9 @@ Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/see
 | `checkpoints/<stage>/` | Resumable state of an unfinished epoch (answers so far, summary state, candidates); deleted when the epoch completes |
 | `metrics/restarts.jsonl` | One line per stage that resumed from a checkpoint |
 
-`results/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results/summary/`.
+The empty skill is scored once per model and seed, on the full validation and test splits, in `results_v2/<dataset>/<method>/<model>/baseline/seed_<seed>/`; every validation fraction reads its baseline from there.
+
+`results_v2/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v2/summary/`.
 
 **Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running `00_resume.sh` (or the same `03_run.sh` command) again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
 

@@ -11,6 +11,7 @@ from .datasets import load_dataset_bundle
 from .datasets.splits import validation_subset
 from .llm.client import make_dspy_lm
 from .llm.solver import Solver
+from .optimization.baseline import ensure_shared_baseline
 from .optimization.loop import RunSpec, run_experiment
 from .optimization.proposer import SkillProposer
 from .results.plots import generate_comparison_plots, generate_run_plots
@@ -39,6 +40,12 @@ def run_directory(
         Path(root) / _safe_token(dataset) / _safe_token(method) / _safe_token(model)
         / f"val_{percentage:05d}" / f"seed_{seed}"
     )
+
+
+def baseline_directory(root: str | Path, model: str, dataset: str, seed: int, method: str = METHOD) -> Path:
+    """``<root>/<dataset>/<method>/<model>/baseline/seed_<seed>``: shared by every fraction of a seed."""
+
+    return Path(root) / _safe_token(dataset) / _safe_token(method) / _safe_token(model) / "baseline" / f"seed_{seed}"
 
 
 def summary_directory(root: str | Path) -> Path:
@@ -138,6 +145,10 @@ def run_configured(
                     summary_mode=config.summary_mode,
                     min_candidate_chars=config.proposer.min_candidate_chars,
                 )
+                shared_baseline = ensure_shared_baseline(
+                    baseline_directory(output_root, model.name, dataset_config.name, seed),
+                    bundle, solver=solver, model=model.name, seed=seed,
+                )
                 for fraction in fractions:
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
                     store = RunStore(run_dir)
@@ -175,6 +186,7 @@ def run_configured(
                             train_sampling=config.train_sampling,
                         ),
                         extend_epochs=extend_epochs,
+                        shared_baseline=shared_baseline,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)
@@ -199,11 +211,14 @@ def estimate_configured(
     seeds: Iterable[int] | None = None,
     validation_fractions: Iterable[float] | None = None,
 ) -> dict[str, Any]:
-    """Count required solver calls without starting any model or code grader.
+    """Count required solver calls without starting any model.
 
-    The upper bound assumes every epoch accepts a skill and hence regrades the
-    test set. Proposer summary calls depend on actual feedback lengths, so only
-    their candidate-generation lower bound is included.
+    The empty-skill baseline is scored once per (dataset, model, seed) on the
+    full validation and test splits and shared by every fraction; each run's
+    count covers its epochs only. The upper bound assumes every epoch accepts
+    a skill and hence regrades the test set. Proposer summary calls depend on
+    actual feedback lengths, so only their candidate-generation lower bound is
+    included.
     """
 
     models, datasets, chosen_seeds, fractions = _selected_items(
@@ -214,6 +229,7 @@ def estimate_configured(
         validation_fractions=validation_fractions,
     )
     runs: list[dict[str, Any]] = []
+    baselines: list[dict[str, Any]] = []
     for dataset_config in datasets:
         for seed in chosen_seeds:
             bundle = load_dataset_bundle(
@@ -221,9 +237,13 @@ def estimate_configured(
                 seed,
                 **dataset_config.loader_options(),
             )
+            for model in models:
+                baselines.append({
+                    "model": model.name, "dataset": dataset_config.name, "seed": seed,
+                    "solver_calls": len(bundle.validation) + len(bundle.test),
+                })
             for fraction in fractions:
                 val_size = len(validation_subset(bundle.validation, fraction, seed))
-                baseline_calls = val_size + len(bundle.test)
                 train_size = (
                     len(bundle.train)
                     if config.train_examples is None
@@ -241,18 +261,20 @@ def estimate_configured(
                             "train_pool_size": len(bundle.train),
                             "validation_size": val_size,
                             "test_size": len(bundle.test),
-                            "solver_calls_minimum": baseline_calls + config.epochs * epoch_minimum,
+                            "solver_calls_minimum": config.epochs * epoch_minimum,
                             "solver_calls_if_every_update_accepted": (
-                                baseline_calls + config.epochs * (epoch_minimum + len(bundle.test))
+                                config.epochs * (epoch_minimum + len(bundle.test))
                             ),
                             "proposal_calls_minimum": config.epochs * config.candidate_count,
                         }
                     )
+    baseline_calls = sum(row["solver_calls"] for row in baselines)
     return {
         "runs": runs,
+        "shared_baselines": baselines,
         "total_runs": len(runs),
-        "total_solver_calls_minimum": sum(row["solver_calls_minimum"] for row in runs),
-        "total_solver_calls_if_every_update_accepted": sum(
+        "total_solver_calls_minimum": baseline_calls + sum(row["solver_calls_minimum"] for row in runs),
+        "total_solver_calls_if_every_update_accepted": baseline_calls + sum(
             row["solver_calls_if_every_update_accepted"] for row in runs
         ),
         "notes": "Additional proposer feedback-summary calls depend on feedback size; code grading also runs once per evaluated split or candidate.",
