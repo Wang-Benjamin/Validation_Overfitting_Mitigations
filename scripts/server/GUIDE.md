@@ -123,6 +123,25 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 
 ---
 
+## Aggregating results and measuring noise
+
+```bash
+# Mean ± std over seeds per validation fraction, plus summary.csv, per dataset/method/model:
+#   results_v2/summary/<dataset>/<method>/<model>/aggregate.json
+validation-overfitting aggregate --runs-dir results_v2
+
+# Evaluation noise of the empty skill (repeat 0 is the shared baseline) and, with
+# --placebo, the placebo selection control; results in results_v2/<dataset>/noise/<model>/seed_<seed>/
+validation-overfitting noise --config configs/experiment.yaml --dataset harp --model qwen --seed 0 --repeats 4 --placebo
+```
+
+- `aggregate.json` also holds, per fraction: test accuracy per level and subject, an exact McNemar test of every accepted skill against the previous one, the FAR reference values (observed FAR, `far_if_real`, `far_if_placebo`, with bootstrap 95% intervals), and the Spearman correlation between candidates' validation and test-subset scores with the test rank of the selected candidate.
+- `acceptance` in `experiment.yaml` chooses the rule (`greedy`, or `threshold` with `min_gain`); the rule names the `<method>` folder (`greedy`, `threshold_0p01`).
+- `candidate_test_examples` (default 300) scores every candidate on a fixed test subset for analysis; it never affects which candidate is accepted.
+- The noise and placebo measurements never change a run; at solver temperature 0 the noise repeats measure only serving nondeterminism.
+
+---
+
 ## vLLM throughput check (report only)
 
 `bash scripts/server/bench_vllm.sh` restarts vLLM four times and sends the same 200 HARP validation prompts (empty skill, the experiment's own solver path) to each variant: (a) the current flags, (b) `--enable-prefix-caching`, (c) `--kv-cache-dtype fp8`, (d) the `Qwen/Qwen3-4B-FP8` weights, served under the name `Qwen/Qwen3-4B`. Each variant appends one line to `logs/vllm_throughput.jsonl` with output tokens/s and accuracy. At the end vLLM is restarted with the current flags. It refuses to run while runs are active (`FORCE=1` overrides). Nothing in the experiment config changes; switching the model or dtype for real runs changes results and needs a decision first.
