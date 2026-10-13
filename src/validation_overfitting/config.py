@@ -138,6 +138,10 @@ class ExperimentConfig:
     summary_mode: str = "map_reduce"
     proposer: ProposerConfig = ProposerConfig()
     acceptance: AcceptanceConfig = AcceptanceConfig()
+    # Every candidate is also scored on this many test questions (fixed by
+    # split_seed, stratified by level) for analysis only; 0 disables, "all"
+    # uses the whole test split.
+    candidate_test_examples: int | str = 300
 
     def __post_init__(self) -> None:
         if isinstance(self.proposer, dict):
@@ -174,6 +178,12 @@ class ExperimentConfig:
             raise ValueError("train_examples must be a positive integer or null")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
+        if self.candidate_test_examples != "all" and (
+            isinstance(self.candidate_test_examples, bool)
+            or not isinstance(self.candidate_test_examples, int)
+            or self.candidate_test_examples < 0
+        ):
+            raise ValueError("candidate_test_examples must be a nonnegative integer or 'all'")
         if self.summary_mode not in SUMMARY_MODES:
             raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
         if not 0 < self.max_feedback_chars:

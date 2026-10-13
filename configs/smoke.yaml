@@ -40,6 +40,10 @@ summary_mode: map_reduce
 # (greedy, threshold_0p01, ...).
 acceptance:
   rule: greedy
+# Every candidate is also scored on this many test questions (fixed by split_seed,
+# stratified by level), recorded for analysis and never used for selection.
+# 0 disables; all = the whole test split.
+candidate_test_examples: 300
 proposer:
   # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
   min_candidate_chars: 200

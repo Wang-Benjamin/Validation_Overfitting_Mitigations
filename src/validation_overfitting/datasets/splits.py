@@ -141,3 +141,32 @@ def training_subset(
 def _ids_hash(examples: Sequence[Example]) -> str:
     payload = json.dumps(sorted(example.id for example in examples), separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def candidate_test_subset(test: Sequence[Example], size: int | str, split_seed: int) -> tuple[Example, ...]:
+    """The fixed test subset every candidate is scored on (recorded, never used for selection).
+
+    ``size`` 0 gives no subset and ``"all"`` (or a size covering the split)
+    the whole test split. Otherwise questions are drawn per level (the part of
+    the category before ``/``) by largest-remainder quotas, in an order seeded
+    by ``split_seed`` alone, so every run seed shares the subset. The subset
+    keeps the test split's order.
+    """
+
+    if size == "all":
+        return tuple(test)
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise ValueError("candidate test subset size must be a nonnegative integer or 'all'")
+    if size == 0:
+        return ()
+    if size >= len(test):
+        return tuple(test)
+    levels: dict[str, list[Example]] = defaultdict(list)
+    for example in test:
+        levels[(example.category or "").split("/")[0]].append(example)
+    quotas = _proportional_quotas({level: len(group) for level, group in levels.items()}, size)
+    chosen: set[str] = set()
+    for level, group in sorted(levels.items()):
+        ordered = _shuffle(sorted(group, key=lambda example: example.id), _category_seed(split_seed, f"candidate-test:{level}"))
+        chosen.update(example.id for example in ordered[: quotas[level]])
+    return tuple(example for example in test if example.id in chosen)

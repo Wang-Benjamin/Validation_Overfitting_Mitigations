@@ -14,7 +14,7 @@ import time
 from typing import Any, Callable, Iterator, Protocol
 
 from ..datasets.base import DatasetBundle
-from ..datasets.splits import _ids_hash, training_subset, validation_subset
+from ..datasets.splits import _ids_hash, candidate_test_subset, training_subset, validation_subset
 from ..evaluation.evaluate import evaluate_pass
 from ..llm.client import lm_tokens, token_delta
 from ..results.checkpoints import StageCheckpoint
@@ -179,6 +179,7 @@ def run_experiment(
     shared_baseline: SharedBaseline | None = None,
     after_epoch: Callable[[RunStore], None] | None = None,
     acceptance: AcceptanceRule = GREEDY,
+    candidate_test_examples: int | str = 0,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -197,6 +198,12 @@ def run_experiment(
     (dataset, method, model, seed); without one, it is scored into the run
     folder's ``baseline/``. After the baseline and after every epoch the
     metric files are rewritten and ``after_epoch`` (e.g. plotting) runs.
+
+    With ``candidate_test_examples`` (a count or ``"all"``), every candidate is
+    also scored on a fixed, level-stratified test subset. Those scores are
+    recorded in the candidate events for analysis and never reach the
+    acceptance rule; an accepted candidate's subset answers are reused for
+    its full test pass.
     """
 
     if spec.dataset != bundle.name:
@@ -204,6 +211,9 @@ def run_experiment(
     if not bundle.train or not bundle.validation or not bundle.test:
         raise ValueError("Dataset must have nonempty train, validation, and test splits")
     selected_val = validation_subset(bundle.validation, spec.validation_fraction, spec.seed)
+    test_subset = candidate_test_subset(
+        bundle.test, candidate_test_examples, int(bundle.metadata.get("split_seed", 0))
+    )
     manifest = {
         "model": spec.model,
         "dataset": spec.dataset,
@@ -349,6 +359,7 @@ def run_experiment(
             progress(f"epoch {epoch}: reusing the {len(candidates)} saved candidate skills")
 
         candidate_scores: list[float] = []
+        subset_answers: dict[int, dict[str, str]] = {}
         for index, candidate_skill in enumerate(candidates):
             progress(
                 f"epoch {epoch}: scoring candidate {index + 1}/{len(candidates)} "
@@ -368,13 +379,30 @@ def run_experiment(
             # Each (candidate, question) pair counts once, however often the
             # epoch was interrupted.
             cumulative_val_evals += len(selected_val)
+            metadata: dict[str, Any] = {"incumbent_skill_version": pre_skill_version}
+            if test_subset:
+                # Recorded for analysis only; the acceptance rule never sees it.
+                with meter.stage("candidate_tests", "solver", repeated=True):
+                    subset_score, subset_records = evaluate_pass(
+                        test_subset,
+                        solver=solver,
+                        skill=candidate_skill,
+                        answer_log=checkpoint.answers(f"candidate_{index:02d}_test"),
+                    )
+                subset_answers[index] = {record["id"]: record["answer"] for record in subset_records}
+                subset_path = store.save_predictions("test", epoch, subset_records, candidate_index=index)
+                metadata.update(
+                    test_subset_accuracy=subset_score,
+                    test_subset_size=len(test_subset),
+                    test_subset_predictions_path=subset_path.relative_to(store.run_dir).as_posix(),
+                )
             store.save_candidate(
                 epoch,
                 index,
                 candidate_skill,
                 candidate_score,
                 predictions=candidate_records,
-                metadata={"incumbent_skill_version": pre_skill_version},
+                metadata=metadata,
             )
             candidate_scores.append(candidate_score)
 
@@ -383,13 +411,15 @@ def run_experiment(
         best_index, accepted = decision.best_index, decision.accepted
         if accepted:
             candidate_skill = candidates[best_index]
+            reused = subset_answers.get(best_index, {})
             progress(
                 f"epoch {epoch}: accepted candidate {best_index + 1}; "
-                f"scoring {len(bundle.test)} test problems"
+                f"scoring {len(bundle.test) - len(reused)} test problems ({len(reused)} reused from its test subset)"
             )
             with meter.stage("test", "solver"):
                 next_test_accuracy, test_records = evaluate_pass(
-                    bundle.test, solver=solver, skill=candidate_skill, answer_log=checkpoint.answers("test")
+                    bundle.test, solver=solver, skill=candidate_skill, answer_log=checkpoint.answers("test"),
+                    reuse=reused,
                 )
             skill_version += 1
             store.save_skill(skill_version, candidate_skill)
@@ -416,6 +446,7 @@ def run_experiment(
             "test_accuracy": test_accuracy,
             "candidate_validation_accuracies": candidate_scores,
             "accepted": accepted,
+            "selected_candidate": best_index,
             "accepted_candidate": best_index if accepted else None,
             "test_evaluated": accepted,
             "validation_delta": val_accuracy - pre_val_accuracy,

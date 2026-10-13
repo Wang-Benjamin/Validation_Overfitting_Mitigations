@@ -115,6 +115,43 @@ def mean_std(values: Iterable[float | int | None]) -> dict[str, float | int | No
     return {"mean": statistics.fmean(defined), "std": std, "n": len(defined)}
 
 
+def _average_ranks(values: list[float]) -> list[float]:
+    order = sorted(range(len(values)), key=values.__getitem__)
+    ranks = [0.0] * len(values)
+    start = 0
+    while start < len(order):
+        end = start
+        while end + 1 < len(order) and values[order[end + 1]] == values[order[start]]:
+            end += 1
+        for position in range(start, end + 1):
+            ranks[order[position]] = (start + end) / 2 + 1
+        start = end + 1
+    return ranks
+
+
+def spearman(x: Iterable[float], y: Iterable[float]) -> float | None:
+    """Spearman rank correlation with average ranks for ties; None if undefined."""
+
+    xs, ys = [float(value) for value in x], [float(value) for value in y]
+    if len(xs) != len(ys):
+        raise ValueError("x and y must have equal lengths")
+    if len(xs) < 2 or len(set(xs)) < 2 or len(set(ys)) < 2:
+        return None
+    rx, ry = _average_ranks(xs), _average_ranks(ys)
+    mean_x, mean_y = statistics.fmean(rx), statistics.fmean(ry)
+    covariance = sum((a - mean_x) * (b - mean_y) for a, b in zip(rx, ry))
+    spread = math.sqrt(sum((a - mean_x) ** 2 for a in rx) * sum((b - mean_y) ** 2 for b in ry))
+    return covariance / spread
+
+
+def rank_of(values: list[float], index: int) -> float:
+    """Rank of ``values[index]`` with 1 for the highest value; ties share their average rank."""
+
+    higher = sum(value > values[index] for value in values)
+    tied = sum(value == values[index] for value in values)
+    return higher + (tied + 1) / 2
+
+
 def mcnemar_exact(gained: int, lost: int) -> float:
     """Two-sided exact McNemar p-value from the discordant pairs.
 

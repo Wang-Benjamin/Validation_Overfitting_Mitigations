@@ -249,10 +249,13 @@ class RunnerTests(unittest.TestCase):
             estimate = estimate_configured(config)
         self.assertEqual(estimate["total_runs"], 1)
         # Shared baseline: two validation + two test. Each epoch: two train +
-        # two candidates over two validation examples.
+        # two candidates over two validation and the two-question test subset
+        # (the default 300 covers the whole fixture test split), after which an
+        # accepted candidate has no test questions left to answer.
         self.assertEqual(estimate["shared_baselines"], [{"model": "fixture", "dataset": "harp", "seed": 0, "solver_calls": 4}])
-        self.assertEqual(estimate["total_solver_calls_minimum"], 4 + 2 * (2 + 4))
-        self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], 20)
+        self.assertEqual(estimate["runs"][0]["candidate_test_subset_size"], 2)
+        self.assertEqual(estimate["total_solver_calls_minimum"], 4 + 2 * (2 + 2 * (2 + 2)))
+        self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], 4 + 2 * (2 + 2 * (2 + 2)))
 
     def test_resume_after_baseline_artifact_without_history_event(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

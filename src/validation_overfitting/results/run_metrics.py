@@ -19,7 +19,8 @@ EPOCH_COLUMNS = [
     "cumulative_validation_evaluations", "far_numerator", "far_denominator", "far_rate",
 ]
 CANDIDATE_COLUMNS = [
-    "epoch", "candidate_index", "validation_accuracy", "validation_example_count", "skill_chars", "accepted",
+    "epoch", "candidate_index", "validation_accuracy", "test_subset_accuracy", "validation_example_count",
+    "skill_chars", "accepted",
 ]
 
 

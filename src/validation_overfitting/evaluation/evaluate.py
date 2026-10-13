@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence
 
 from ..datasets.base import Example
 from ..utils.io import _AnswerLog, _load_answer_log
@@ -153,17 +153,23 @@ def evaluate_pass(
     solver: SolverProtocol,
     skill: str,
     answer_log: Path | None = None,
+    reuse: Mapping[str, str] | None = None,
 ) -> tuple[float, list[dict[str, Any]]]:
     """Answer and grade ``examples``; with ``answer_log``, resume from earlier answers.
 
-    Answers already in the log are reused and only missing questions reach
-    the solver, so a complete log means no model calls. Grading always runs
-    over the whole pass, in input order.
+    Answers already in the log, then answers in ``reuse`` (from another pass
+    with the same skill), are taken as given; only the remaining questions
+    reach the solver, so a complete log means no model calls. Grading always
+    runs over the whole pass, in input order.
     """
 
     if not examples:
         raise ValueError("Cannot evaluate an empty split")
     answers = _load_answer_log(answer_log) if answer_log is not None else {}
+    wanted = {example.id for example in examples}
+    for example_id, answer in (reuse or {}).items():
+        if example_id in wanted:
+            answers.setdefault(example_id, answer)
     unknown = set(answers) - {example.id for example in examples}
     if unknown:
         raise ValueError(f"{answer_log} has answers for questions outside this pass: {sorted(unknown)[:3]}")

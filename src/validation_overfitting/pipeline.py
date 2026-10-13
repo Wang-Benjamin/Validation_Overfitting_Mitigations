@@ -8,7 +8,7 @@ from typing import Any, Iterable
 
 from .config import DatasetConfig, ExperimentConfig, ModelConfig
 from .datasets import load_dataset_bundle
-from .datasets.splits import validation_subset
+from .datasets.splits import candidate_test_subset, validation_subset
 from .llm.client import make_dspy_lm
 from .llm.solver import Solver
 from .measurement.noise import measure_noise
@@ -170,6 +170,7 @@ def run_configured(
                         "summary_mode": config.summary_mode,
                         "proposer": config.proposer.__dict__,
                         "acceptance": config.acceptance.__dict__,
+                        "candidate_test_examples": config.candidate_test_examples,
                     }
                     if config.train_examples is not None:
                         # Only added when set, so existing full-split runs keep resuming.
@@ -195,6 +196,7 @@ def run_configured(
                         shared_baseline=shared_baseline,
                         after_epoch=(lambda store: generate_run_plots(store.run_dir)) if plot else None,
                         acceptance=rule,
+                        candidate_test_examples=config.candidate_test_examples,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)
@@ -257,7 +259,12 @@ def estimate_configured(
                     if config.train_examples is None
                     else min(config.train_examples, len(bundle.train))
                 )
-                epoch_minimum = train_size + config.candidate_count * val_size
+                # Every candidate is also scored on the test subset (analysis only); an
+                # accepted candidate then answers only the rest of the test split.
+                subset_size = len(candidate_test_subset(
+                    bundle.test, config.candidate_test_examples, dataset_config.split_seed
+                ))
+                epoch_minimum = train_size + config.candidate_count * (val_size + subset_size)
                 for model in models:
                     runs.append(
                         {
@@ -269,9 +276,10 @@ def estimate_configured(
                             "train_pool_size": len(bundle.train),
                             "validation_size": val_size,
                             "test_size": len(bundle.test),
+                            "candidate_test_subset_size": subset_size,
                             "solver_calls_minimum": config.epochs * epoch_minimum,
                             "solver_calls_if_every_update_accepted": (
-                                config.epochs * (epoch_minimum + len(bundle.test))
+                                config.epochs * (epoch_minimum + len(bundle.test) - subset_size)
                             ),
                             "proposal_calls_minimum": config.epochs * config.candidate_count,
                         }
