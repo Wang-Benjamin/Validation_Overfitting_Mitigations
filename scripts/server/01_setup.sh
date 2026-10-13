@@ -29,12 +29,17 @@ git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$REPO" \
   || git config --global --add safe.directory "$REPO"
 
 echo "== 3/6 vLLM environment ($VLLM_PREFIX: python 3.12, vllm==$VLLM_VERSION, transformers<5) =="
-[ -d "$VLLM_PREFIX" ] || conda create -y -n "$VLLM_ENV" python=3.12
+[ -d "$VLLM_PREFIX" ] || conda create -y -n "$VLLM_ENV" python=3.12 pip
+# Some Conda environments contain Python but no pip. Repair an environment left
+# in that state by an earlier setup attempt before installing vLLM.
+if ! "$VLLM_PREFIX/bin/python" -m pip --version >/dev/null 2>&1; then
+  conda install -y -n "$VLLM_ENV" pip
+fi
 if [ "$("$VLLM_PREFIX/bin/python" -c 'import vllm; print(vllm.__version__)' 2>/dev/null || true)" != "$VLLM_VERSION" ]; then
-  "$VLLM_PREFIX/bin/pip" install "vllm==$VLLM_VERSION"
+  "$VLLM_PREFIX/bin/python" -m pip install "vllm==$VLLM_VERSION"
 fi
 # vLLM 0.11.0 fails with transformers 5.x (missing all_special_tokens_extended).
-"$VLLM_PREFIX/bin/pip" install -q "transformers>=4.56,<5"
+"$VLLM_PREFIX/bin/python" -m pip install -q "transformers>=4.56,<5"
 "$VLLM_PREFIX/bin/python" - <<'PY'
 import torch
 assert torch.cuda.is_available(), (
