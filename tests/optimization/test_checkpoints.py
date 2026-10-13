@@ -213,6 +213,44 @@ class CheckpointTests(unittest.TestCase):
                              ["improved draw 1", "improved draw 2", "improved draw 3"])
             self.assertEqual(len((Path(temp) / "metrics" / "restarts.jsonl").read_text().splitlines()), 2)
 
+    def test_scored_candidates_are_reused_and_counted_once(self):
+        state = {"crash": True}
+
+        class CrashingSolver(Solver):
+            def __init__(self, clock):
+                super().__init__(clock)
+                self.validation_calls: list[str] = []
+
+            def solve(self, task, skill, domain):
+                if task.startswith("validation"):
+                    self.validation_calls.append(skill)
+                    # Crash on the first question of the second candidate, after the first is scored.
+                    if state["crash"] and skill == "empty variant 2":
+                        state["crash"] = False
+                        raise Killed("crash while scoring candidate 2")
+                return super().solve(task, skill, domain)
+
+        one_epoch = RunSpec(model="fixture", dataset="harp", seed=0, validation_fraction=1.0,
+                            epochs=1, candidate_count=3, train_examples=3, train_sampling="per_epoch")
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(temp)
+            first = CrashingSolver(Clock())
+            with self.assertRaises(Killed):
+                run_experiment(BUNDLE, solver=first, proposer=_proposer(Clock()), store=store, spec=one_epoch)
+            self.assertEqual(first.validation_calls.count("improved skill"), 4)
+            second = CrashingSolver(Clock())
+            run_experiment(BUNDLE, solver=second, proposer=_proposer(Clock()), store=store, spec=one_epoch)
+            # Candidate 1 (scored before the crash) is not asked again; 2 and 3 are scored once each.
+            self.assertNotIn("improved skill", second.validation_calls)
+            self.assertEqual(second.validation_calls.count("empty variant 2"), 4)
+            history = store.load_history()
+            candidates = [e for e in history if e["record_type"] == "candidate"]
+            self.assertEqual([e["candidate_index"] for e in candidates], [0, 1, 2])
+            epoch = next(e for e in history if e["record_type"] == "epoch")
+            baseline = next(e for e in history if e["record_type"] == "baseline")
+            self.assertEqual(epoch["cumulative_validation_evaluations"],
+                             baseline["cumulative_validation_evaluations"] + 3 * 4)
+
     def test_answer_log_ignores_and_repairs_a_torn_last_line(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "pass.answers.jsonl"
