@@ -123,6 +123,11 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 
 ---
 
+## vLLM throughput check (report only)
+
+`bash scripts/server/bench_vllm.sh` restarts vLLM four times and sends the same 200 HARP validation prompts (empty skill, the experiment's own solver path) to each variant: (a) the current flags, (b) `--enable-prefix-caching`, (c) `--kv-cache-dtype fp8`, (d) the `Qwen/Qwen3-4B-FP8` weights, served under the name `Qwen/Qwen3-4B`. Each variant appends one line to `logs/vllm_throughput.jsonl` with output tokens/s and accuracy. At the end vLLM is restarted with the current flags. It refuses to run while runs are active (`FORCE=1` overrides). Nothing in the experiment config changes; switching the model or dtype for real runs changes results and needs a decision first.
+
+---
 ## 5. Saving results and resuming
 
 Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):

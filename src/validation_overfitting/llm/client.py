@@ -6,6 +6,7 @@ without it; live calls fail with an install hint instead.
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Mapping
 
 
@@ -56,7 +57,70 @@ def make_dspy_lm(
     }
     if api_key is not None:
         kwargs["api_key"] = api_key
-    return dspy.LM(routed_model, **kwargs)
+    return _counting_lm_class(dspy)(routed_model, **kwargs)
+
+
+class TokenCounter:
+    """Thread-safe running totals of LM calls and their prompt and completion tokens."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._totals = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    def add(self, usage: Any) -> None:
+        def field(name: str) -> int:
+            value = usage.get(name) if isinstance(usage, Mapping) else getattr(usage, name, None)
+            return int(value or 0)
+
+        with self._lock:
+            self._totals["calls"] += 1
+            if usage is not None:
+                self._totals["prompt_tokens"] += field("prompt_tokens")
+                self._totals["completion_tokens"] += field("completion_tokens")
+
+    def snapshot(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._totals)
+
+
+def token_delta(after: Mapping[str, int], before: Mapping[str, int]) -> dict[str, int]:
+    return {key: int(after[key]) - int(before.get(key, 0)) for key in after}
+
+
+_COUNTING_LM: dict[int, type] = {}
+
+
+def _counting_lm_class(dspy: Any) -> type:
+    """A ``dspy.LM`` that adds every response's token usage to ``token_counter``.
+
+    Counting at the call itself works across threads and, unlike DSPy's
+    history, has no size cap.
+    """
+
+    if not isinstance(dspy.LM, type):
+        return dspy.LM  # a stand-in that is not a class cannot be extended
+    key = id(dspy.LM)
+    if key not in _COUNTING_LM:
+
+        class CountingLM(dspy.LM):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.token_counter = TokenCounter()
+
+            def forward(self, prompt: Any = None, messages: Any = None, **kwargs: Any) -> Any:
+                response = super().forward(prompt=prompt, messages=messages, **kwargs)
+                self.token_counter.add(getattr(response, "usage", None))
+                return response
+
+        _COUNTING_LM[key] = CountingLM
+    return _COUNTING_LM[key]
+
+
+def lm_tokens(owner: Any) -> dict[str, int] | None:
+    """Token totals of an object's ``lm`` (a solver or proposer), or None without counting."""
+
+    counter = getattr(getattr(owner, "lm", None), "token_counter", None)
+    return counter.snapshot() if counter is not None else None
 
 
 def _predictor(signature: str, instructions: str) -> Any:
