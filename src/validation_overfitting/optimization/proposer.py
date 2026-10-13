@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from pathlib import Path
+import time
 from typing import Any, Callable
 
 from ..llm.client import _predictor, _read_output, _require_dspy
+from ..utils.parallel import parallel_map
 from ..utils.progress import progress
 from ..config import SUMMARY_MODES
 from ..evaluation.evaluate import _num_threads
@@ -35,44 +37,58 @@ def _write_candidates(
     candidate_generator: Callable[..., Any],
     call: Callable[..., Any],
     max_duplicate_retries: int,
+    threads: int = 1,
 ) -> list[str]:
-    """Write ``count`` distinct replacement skills from the training summary.
+    """Write ``count`` distinct replacement skills from the training summary, concurrently.
 
-    A candidate that repeats the current skill or an earlier candidate is
-    regenerated without showing the earlier candidates.
+    Every candidate is written on its own thread, so a first attempt sees no
+    earlier candidates. A candidate that repeats the current skill or a
+    lower-numbered candidate is regenerated, with the retry note in place of
+    earlier candidates, up to ``max_duplicate_retries`` times.
     """
 
-    candidates: list[str] = []
-    seen = {skill.strip()} if skill.strip() else set()
-    for candidate_number in range(1, count + 1):
-        progress(f"writing candidate skill {candidate_number}/{count}")
-        for attempt in range(1, max_duplicate_retries + 2):
-            result = call(
-                candidate_generator,
-                domain=domain,
-                current_skill=skill,
-                training_summary=memory,
-                candidate_number=candidate_number,
-                candidate_count=count,
-                candidate_attempt=attempt,
-                previous_candidates=(
-                    "\n\n---\n\n".join(candidates) if attempt == 1 else _DUPLICATE_RETRY_NOTE
-                ),
-            )
-            candidate = _read_output(result, "skill_document")
-            if candidate not in seen:
-                candidates.append(candidate)
+    started = time.monotonic()
+    candidates: list[str] = [""] * count
+    attempts = [1] * count
+
+    def write(index: int) -> str:
+        progress(f"writing candidate skill {index + 1}/{count} (attempt {attempts[index]})")
+        result = call(
+            candidate_generator,
+            domain=domain,
+            current_skill=skill,
+            training_summary=memory,
+            candidate_number=index + 1,
+            candidate_count=count,
+            candidate_attempt=attempts[index],
+            previous_candidates="" if attempts[index] == 1 else _DUPLICATE_RETRY_NOTE,
+        )
+        return _read_output(result, "skill_document")
+
+    pending = list(range(count))
+    while pending:
+        for index, text in zip(pending, parallel_map(write, pending, threads)):
+            candidates[index] = text
+        seen = {skill.strip()} if skill.strip() else set()
+        repeated = []
+        for index, candidate in enumerate(candidates):
+            if candidate in seen:
+                repeated.append(index)
+                progress(
+                    f"candidate {index + 1}: attempt {attempts[index]} repeated the current skill or an "
+                    "earlier candidate; retrying without showing the earlier candidates"
+                )
+            else:
                 seen.add(candidate)
-                break
-            progress(
-                f"candidate {candidate_number}: attempt {attempt} repeated an earlier "
-                "candidate; retrying without showing the earlier candidates"
-            )
-        else:
-            raise ValueError(
-                f"model did not produce distinct skill candidate {candidate_number} "
-                f"after {max_duplicate_retries + 1} attempts"
-            )
+        for index in repeated:
+            if attempts[index] > max_duplicate_retries:
+                raise ValueError(
+                    f"model did not produce distinct skill candidate {index + 1} "
+                    f"after {max_duplicate_retries + 1} attempts"
+                )
+            attempts[index] += 1
+        pending = repeated
+    progress(f"candidate writing: {count} candidates in {time.monotonic() - started:.1f} s")
     return candidates
 
 
@@ -312,6 +328,7 @@ class SkillProposer:
             candidate_generator=self.proposal_predictor,
             call=self._call_predictor,
             max_duplicate_retries=self.max_duplicate_retries,
+            threads=self.threads or _num_threads(),
         )
 
     def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:

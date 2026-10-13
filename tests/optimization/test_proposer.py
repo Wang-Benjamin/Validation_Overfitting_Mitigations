@@ -71,7 +71,8 @@ class ProposerTests(unittest.TestCase):
         self.assertNotIn("MUST_NOT_LEAK", reconstructed)
         self.assertTrue(all(call["training_summary"] == f"seen-through-{len(summary_calls)}" for call in proposal_calls))
         self.assertEqual([call["candidate_number"] for call in proposal_calls], [1, 2, 3, 4])
-        self.assertEqual(proposal_calls[1]["previous_candidates"], "complete-skill-1")
+        # Candidates are written concurrently, so a first attempt sees no earlier candidate.
+        self.assertTrue(all(call["previous_candidates"] == "" for call in proposal_calls))
 
     def test_overlong_summary_is_compressed_before_continuing(self) -> None:
         summary_calls: list[dict] = []
@@ -161,10 +162,9 @@ class ProposerTests(unittest.TestCase):
         def propose(**kwargs: object) -> dict[str, str]:
             calls.append(kwargs)
             number = int(kwargs["candidate_number"])
-            # A copying model repeats whatever earlier candidate it is shown.
-            shown = str(kwargs["previous_candidates"])
-            if shown.startswith("skill-"):
-                return {"skill_document": shown.split("\n\n---\n\n")[0]}
+            # A collapsing model writes the same skill for every first attempt.
+            if kwargs["candidate_attempt"] == 1:
+                return {"skill_document": "same skill"}
             return {"skill_document": f"skill-{number}-attempt-{kwargs['candidate_attempt']}"}
 
         proposer = SkillProposer(
@@ -173,10 +173,11 @@ class ProposerTests(unittest.TestCase):
             proposal_predictor=propose,
         )
         result = proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 2, "math")
-        self.assertEqual(result, ["skill-1-attempt-1", "skill-2-attempt-2"])
-        self.assertEqual(calls[1]["previous_candidates"], "skill-1-attempt-1")
+        self.assertEqual(result, ["same skill", "skill-2-attempt-2"])
+        self.assertEqual([call["previous_candidates"] for call in calls[:2]], ["", ""])
+        self.assertEqual((calls[2]["candidate_number"], calls[2]["candidate_attempt"]), (2, 2))
         self.assertIn("earlier candidates are hidden", calls[2]["previous_candidates"])
-        self.assertNotIn("skill-1-attempt-1", calls[2]["previous_candidates"])
+        self.assertNotIn("same skill", calls[2]["previous_candidates"])
 
     def test_live_proposer_is_composed_dspy_module(self) -> None:
         summary_calls: list[dict] = []

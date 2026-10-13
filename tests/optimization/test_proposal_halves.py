@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import unittest
 
 from validation_overfitting.optimization.feedback import _summarize_feedback
@@ -68,7 +69,7 @@ class SummarizeFeedbackTests(unittest.TestCase):
 
 
 class WriteCandidatesTests(unittest.TestCase):
-    def test_candidates_are_distinct_and_see_earlier_ones(self):
+    def test_candidates_are_distinct_and_written_independently(self):
         calls = []
 
         def generator(**kwargs):
@@ -78,9 +79,36 @@ class WriteCandidatesTests(unittest.TestCase):
         candidates = _write_candidates("current", "memory", 3, "harp", candidate_generator=generator,
                                        call=_call, max_duplicate_retries=2)
         self.assertEqual(candidates, ["candidate 1", "candidate 2", "candidate 3"])
-        self.assertEqual(calls[0]["previous_candidates"], "")
-        self.assertEqual(calls[2]["previous_candidates"], "candidate 1\n\n---\n\ncandidate 2")
+        self.assertTrue(all(call["previous_candidates"] == "" for call in calls))
         self.assertTrue(all(call["training_summary"] == "memory" for call in calls))
+
+    def test_candidates_are_written_concurrently_in_candidate_order(self):
+        started = threading.Barrier(3, timeout=5)
+        threads = set()
+
+        def generator(**kwargs):
+            threads.add(threading.get_ident())
+            started.wait()  # all three must be in flight at once
+            return {"skill_document": f"candidate {kwargs['candidate_number']}"}
+
+        candidates = _write_candidates("", "memory", 3, "harp", candidate_generator=generator,
+                                       call=_call, max_duplicate_retries=0, threads=3)
+        self.assertEqual(candidates, ["candidate 1", "candidate 2", "candidate 3"])
+        self.assertEqual(len(threads), 3)
+
+    def test_each_repeated_candidate_retries_on_its_own(self):
+        calls = []
+
+        def generator(**kwargs):
+            calls.append((kwargs["candidate_number"], kwargs["candidate_attempt"]))
+            if kwargs["candidate_number"] == 3 and kwargs["candidate_attempt"] < 3:
+                return {"skill_document": "candidate 1"}
+            return {"skill_document": f"candidate {kwargs['candidate_number']}"}
+
+        candidates = _write_candidates("", "memory", 3, "harp", candidate_generator=generator,
+                                       call=_call, max_duplicate_retries=2, threads=3)
+        self.assertEqual(candidates, ["candidate 1", "candidate 2", "candidate 3"])
+        self.assertEqual(sorted(calls), [(1, 1), (2, 1), (3, 1), (3, 2), (3, 3)])
 
     def test_a_repeat_of_the_current_skill_is_regenerated_without_earlier_candidates(self):
         replies = iter(["current", "new skill"])
