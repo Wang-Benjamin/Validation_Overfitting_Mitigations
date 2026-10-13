@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from .config import load_config
-from .pipeline import estimate_configured, run_configured, summary_directory
+from .pipeline import estimate_configured, noise_configured, run_configured, summary_directory
 from .results.aggregate import aggregate_runs
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.tables import write_summary_csv
@@ -44,6 +44,15 @@ def _plot_command(args: argparse.Namespace) -> int:
 def _aggregate_command(args: argparse.Namespace) -> int:
     paths = aggregate_runs(args.runs_dir)
     print(json.dumps([str(path) for path in paths], indent=2))
+    return 0
+
+
+def _noise_command(args: argparse.Namespace) -> int:
+    result = noise_configured(
+        load_config(args.config), dataset=args.dataset, model=args.model, seed=args.seed,
+        repeats=args.repeats, placebo=args.placebo,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
 
@@ -90,6 +99,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     aggregate.add_argument("--runs-dir", required=True, help="Experiment output root, e.g. results_v2")
     aggregate.set_defaults(func=_aggregate_command)
+    noise = commands.add_parser(
+        "noise", help="Measure evaluation noise of the empty skill (and, with --placebo, the placebo control)"
+    )
+    noise.add_argument("--config", required=True, help="Path to experiment YAML")
+    noise.add_argument("--dataset", required=True)
+    noise.add_argument("--model", required=True)
+    noise.add_argument("--seed", type=int, required=True)
+    noise.add_argument("--repeats", type=int, default=4, help="Validation repeats, the shared baseline included")
+    noise.add_argument("--placebo", action="store_true", help="Also score the placebo skills (configs/placebo_skills.yaml)")
+    noise.set_defaults(func=_noise_command)
     estimate = commands.add_parser("estimate", help="Estimate model calls from dataset sizes")
     estimate.add_argument("--config", required=True, help="Path to experiment YAML")
     _add_filters(estimate)

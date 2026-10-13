@@ -11,6 +11,7 @@ from .datasets import load_dataset_bundle
 from .datasets.splits import validation_subset
 from .llm.client import make_dspy_lm
 from .llm.solver import Solver
+from .measurement.noise import measure_noise
 from .optimization.baseline import ensure_shared_baseline
 from .optimization.loop import RunSpec, run_experiment
 from .optimization.proposer import SkillProposer
@@ -285,3 +286,56 @@ def estimate_configured(
         ),
         "notes": "Additional proposer feedback-summary calls depend on feedback size; code grading also runs once per evaluated split or candidate.",
     }
+
+
+def noise_directory(root: str | Path, model: str, dataset: str, seed: int) -> Path:
+    """``<root>/<dataset>/noise/<model>/seed_<seed>``."""
+
+    return Path(root) / _safe_token(dataset) / "noise" / _safe_token(model) / f"seed_{seed}"
+
+
+def noise_configured(
+    config: ExperimentConfig,
+    *,
+    dataset: str,
+    model: str,
+    seed: int,
+    repeats: int = 4,
+    placebo: bool = False,
+) -> dict[str, Any]:
+    """Measure evaluation noise (and with ``placebo``, the placebo selection control) for one seed.
+
+    Reuses the shared baseline of the configured acceptance method as repeat 0,
+    scoring it first if it does not exist yet.
+    """
+
+    models, datasets, _, _ = _selected_items(
+        config, model_names=[model], dataset_names=[dataset], seeds=[seed], validation_fractions=None
+    )
+    model_config, dataset_config = models[0], datasets[0]
+    output_root = Path(config.output_dir)
+    bundle = load_dataset_bundle(dataset_config.name, seed, **dataset_config.loader_options())
+    save_dataset_info(output_root, bundle)
+    solver = Solver(
+        lm=make_dspy_lm(
+            model_config.model,
+            model_config.resolved_api_base(),
+            model_config.resolved_api_key(),
+            temperature=model_config.solver_temperature,
+            max_tokens=model_config.max_tokens,
+            num_retries=model_config.api_retries,
+        )
+    )
+    method = config.acceptance.to_rule().method
+    baseline = ensure_shared_baseline(
+        baseline_directory(output_root, model, dataset, seed, method), bundle, solver=solver, model=model, seed=seed
+    )
+    directory = noise_directory(output_root, model, dataset, seed)
+    result = {
+        "noise": measure_noise(
+            directory, bundle, baseline, solver=solver, repeats=repeats,
+            temperature=model_config.solver_temperature,
+        ),
+        "directory": str(directory),
+    }
+    return result
