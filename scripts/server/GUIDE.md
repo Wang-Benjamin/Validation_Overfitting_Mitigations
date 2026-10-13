@@ -1,13 +1,15 @@
 # Running the experiments on the JupyterHub GPU server
 
-This folder contains the full procedure for running the experiments on the university JupyterHub GPU server. The server **resets in under 24 hours and wipes everything**, so every script assumes a brand-new machine. Each one can be run from scratch and is safe to run again.
+This folder contains the full procedure for running the experiments on the university JupyterHub GPU server. The server **resets about every 24 hours** and wipes the system folders, including `/opt/conda`. Everything these scripts install lives under `$HOME`, so after a reset one command brings the model and every run back. Each script is safe to run again.
 
 | File | Purpose |
 |---|---|
-| `01_setup.sh` | Installs the environment (vLLM 0.11.0 and the experiment code), then runs the tests |
-| `02_start_vllm.sh` | Starts Qwen3-4B with thinking disabled, waits until it is ready, and checks that thinking really is off |
-| `03_run.sh` | Starts or resumes one experiment in the background (16 concurrent requests by default) |
-| `04_status.sh` | Shows whether vLLM and the experiment are running, plus the accuracy of every epoch so far |
+| `00_resume.sh` | **After a reset:** checks the environments, starts vLLM in tmux session `vllm`, waits for it, then (re)starts every run in `runs.txt` in tmux session `exp`. Does nothing if everything is already up; `DRY_RUN=1` only prints what it would do |
+| `runs.txt` | The runs `00_resume.sh` restarts, one per line: `<model> <dataset> <seed> <fraction> [extra run arguments]` |
+| `01_setup.sh` | First-time install under `$HOME`: Miniforge with tmux (`~/miniforge3`), vLLM 0.11.0 (`~/miniforge3/envs/vllm128`), the experiment code (`~/envs/vo`); then runs the tests |
+| `02_start_vllm.sh` | Starts Qwen3-4B with thinking disabled in tmux, waits until it is ready, and checks that thinking really is off |
+| `03_run.sh` | Starts or resumes one experiment in its own window of tmux session `exp` (16 concurrent requests by default) |
+| `04_status.sh` | Shows whether vLLM and the runs are up, plus the accuracy of every epoch so far |
 | `05_backup.sh` | Packs the results folder into `backups/` for download |
 | `06_restore.sh` | Puts a backup back after a reset so the experiment can resume |
 | `common.sh` | Settings shared by the scripts (model, versions, port, …) |
@@ -22,40 +24,38 @@ Run every script from the **repository root**, e.g. `bash scripts/server/01_setu
 |---|---|---|
 | GPU | MIG slice `1g.18gb` of an NVIDIA H200 NVL: 16 GB memory, 16 SMs (about 1/8 of the card) | Fits a ~8 GB model such as Qwen3-4B. Llama 3 8B in full precision does not fit |
 | Driver | Supports up to CUDA 12.8 | The latest vLLM (needs CUDA 13) does not work; use `vllm==0.11.0` |
-| Resets | Everything is wiped in under 24 hours | Reinstall and re-download the model every time; results must be backed up off the server |
+| Resets | About every 24 hours; system folders such as `/opt/conda` are wiped | Install under `$HOME` (01_setup.sh) and restart with `00_resume.sh`; back results up off the server |
 
 How the pieces fit:
 
 ```
-experiment code (conda base env)
+experiment code (~/envs/vo, tmux session exp)
    │  OpenAI-style HTTP requests to localhost:8000 with key "local"
    ▼
-vLLM (conda vllm128 env) ── runs Qwen/Qwen3-4B on the GPU
+vLLM (~/miniforge3/envs/vllm128, tmux session vllm) ── runs Qwen/Qwen3-4B on the GPU
 ```
 
 The experiment code does not load the model itself; it only sends requests. Start vLLM first, then the experiment.
 
 ---
 
-## 2. After every server reset
+## 2. First time, and after every server reset
 
 ```bash
-# 0. Get the code (the home folder is empty after a reset)
+# First time only: get the code and install everything under $HOME
+# (~10–15 minutes; vLLM is several GB)
 git clone https://github.com/Wang-Benjamin/Validation_Overfitting_Mitigations.git
 cd Validation_Overfitting_Mitigations
-
-# 1. Install the environment: ~10–15 minutes the first time (vLLM is several GB)
 bash scripts/server/01_setup.sh
 
-# 2. Start the model: ~3–5 minutes, including an ~8 GB download the first time
-bash scripts/server/02_start_vllm.sh
+# List the runs to keep going in scripts/server/runs.txt, e.g. `qwen harp 0 1.0`.
 
-# 3. (Optional) restore earlier results so the experiment resumes.
-#    Drag the backup from your computer into the repo folder in VS Code, then:
-bash scripts/server/06_restore.sh backups/results_XXXXXXXX_XXXXZ.tgz
+# After every reset (and the first time): start vLLM and every listed run.
+# The first start downloads the ~8 GB model into ~/.cache/huggingface.
+bash scripts/server/00_resume.sh
 
-# 4. Start the experiment (HARP, seed 0, full validation set)
-bash scripts/server/03_run.sh harp 0 1.0
+# Watch the runs: tmux attach -t exp   (detach with Ctrl+B, then D)
+# One extra run without listing it: bash scripts/server/03_run.sh harp 0 1.0
 
 # 5. Check progress at any time
 bash scripts/server/04_status.sh
@@ -66,7 +66,8 @@ bash scripts/server/05_backup.sh
 
 - **`git clone` asks you to log in**: the repo is private. Sign in with your GitHub account, using a personal access token as the password.
 - **Running Qwen does not need a Hugging Face login**; the model downloads directly. To switch to Llama later, request access on Hugging Face first, then run `hf auth login`.
-- **Use two terminal windows**: one to start and watch vLLM, one for the experiment. The scripts run both in the background, so leaving a log view (`Ctrl+C`) does not stop them.
+- **vLLM and the runs live in tmux**, so closing the terminal does not stop them. `~/miniforge3/bin/tmux attach -t vllm` or `-t exp` shows them; logs are in `logs/`.
+- **If `00_resume.sh` reports missing environments**, the reset also wiped `$HOME`; run `01_setup.sh` again.
 - **Keep the JupyterHub browser tab open**: an idle server may be shut down early.
 
 ---
@@ -77,7 +78,7 @@ bash scripts/server/05_backup.sh
   - name: qwen
     model: openai/Qwen/Qwen3-4B          # must match the model name vLLM serves exactly
     api_base: http://localhost:8000/v1   # the local vLLM server
-    api_base_env: QWEN_API_BASE          # this env var wins over api_base; 03_run.sh pins it to the local server
+    api_base_env: QWEN_API_BASE          # this env var wins over api_base; 00_resume.sh and 03_run.sh pin it to the local server
 
 epochs: 10
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
@@ -140,7 +141,7 @@ Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/see
 
 `results/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results/summary/`.
 
-**Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running the same `03_run.sh` command again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
+**Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running `00_resume.sh` (or the same `03_run.sh` command) again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
 
 **Running longer:** `validation-overfitting run ... --extend-epochs N` lets finished runs continue to the configured epochs plus N. N is the total extension, so repeating the command (for example after a reset) adds nothing; `config.json` is unchanged and the extension is recorded in `metrics/history.jsonl`.
 

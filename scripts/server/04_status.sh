@@ -3,11 +3,15 @@
 # Usage: bash scripts/server/04_status.sh
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-cd "$REPO"
+cd "$REPO" || exit 1
 
 echo "== processes =="
 if vllm_ready; then echo "vLLM: running"; else echo "vLLM: NOT running"; fi
-pgrep -af "validation-overfitting run" || echo "experiment: not running"
+if tmux_has_session exp; then
+  "$TMUX_BIN" list-windows -t exp -F '  #{window_name}: #{?pane_dead,finished,running}'
+else
+  echo "experiment: no tmux session exp"
+fi
 if [ -f "$LOG_DIR/vllm.log" ]; then
   echo "model requests answered since vLLM start: $(grep -c 'POST /v1/chat/completions' "$LOG_DIR/vllm.log")"
   grep "throughput" "$LOG_DIR/vllm.log" | tail -1

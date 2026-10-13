@@ -4,8 +4,6 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
-load_conda
-conda activate base
 
 OUT="$(output_dir)"
 if [ ! -d "$OUT" ]; then
