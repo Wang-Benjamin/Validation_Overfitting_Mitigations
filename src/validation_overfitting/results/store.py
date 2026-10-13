@@ -150,7 +150,7 @@ class RunStore:
         candidate_index: int | None = None,
     ) -> Path:
         path = self._predictions_path(split, epoch, candidate_index)
-        data = b"".join(_json_bytes(dict(record)) for record in records)
+        data = b"".join(_json_bytes(record) for record in slim_records(records, split=split, baseline=epoch == 0))
         return _atomic_write(path, data) if epoch == 0 else _save_immutable_bytes(path, data)
 
     def load_predictions(
@@ -218,6 +218,46 @@ class RunStore:
             return event
         self.append_event(event)
         return event
+
+def slim_records(
+    records: Iterable[Mapping[str, Any]], *, split: str, baseline: bool
+) -> list[dict[str, Any]]:
+    """The fields of graded records that are saved to disk.
+
+    Task text is dropped everywhere (``with_tasks`` rejoins it from the
+    dataset). Training files keep only ``id``, ``answer``, ``correct`` and
+    ``gold_answer``; the parsed gold answer is kept only in baseline files.
+    """
+
+    slim: list[dict[str, Any]] = []
+    for record in records:
+        details = dict(record.get("details") or {})
+        if split == "train":
+            slim.append({
+                "id": record["id"], "answer": record["answer"], "correct": record["correct"],
+                "gold_answer": details.get("gold_answer"),
+            })
+            continue
+        if not baseline:
+            details.pop("parsed_gold", None)
+        kept = {key: value for key, value in record.items() if key not in {"task", "details"}}
+        slim.append(kept | {"details": details} if "details" in record else kept)
+    return slim
+
+
+def with_tasks(records: Iterable[Mapping[str, Any]], bundle: DatasetBundle) -> list[dict[str, Any]]:
+    """Saved prediction records with their task text rejoined from the dataset by ``id``."""
+
+    tasks = {
+        example.id: example.task
+        for split in (bundle.train, bundle.validation, bundle.test)
+        for example in split
+    }
+    missing = [record["id"] for record in records if record["id"] not in tasks]
+    if missing:
+        raise ValueError(f"records not in the dataset: {missing[:3]}")
+    return [{**record, "task": tasks[record["id"]]} for record in records]
+
 
 def _epoch_rows(store: RunStore) -> list[dict[str, Any]]:
     rows = [row for row in store.load_history() if row.get("record_type") == "epoch"]

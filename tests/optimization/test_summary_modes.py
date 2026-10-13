@@ -147,6 +147,7 @@ class SavedSummaryTests(unittest.TestCase):
     def _run(self, mode: str, temp: str):
         from fakes import FakeSolver, _example
         from validation_overfitting.datasets.base import DatasetBundle
+        from validation_overfitting.evaluation.evaluate import evaluate_pass
         from validation_overfitting.optimization.loop import RunSpec, run_experiment
         from validation_overfitting.optimization.proposer import SkillProposer
         from validation_overfitting.results.store import RunStore
@@ -166,7 +167,9 @@ class SavedSummaryTests(unittest.TestCase):
                        spec=RunSpec(model="m", dataset="harp", seed=0, validation_fraction=1.0, epochs=1, candidate_count=2))
         summary = (Path(temp) / "train" / "epoch_001_summary.md").read_text()
         steps = [json.loads(line) for line in (Path(temp) / "train" / "epoch_001_summary_chunks.jsonl").read_text().splitlines()]
-        chunks = len(_feedback_chunks(store.load_predictions("train", 1), 150))
+        # The proposer sees the full graded records (saved files are slimmed).
+        records = evaluate_pass(bundle.train, solver=FakeSolver(), skill="")[1]
+        chunks = len(_feedback_chunks(records, 150))
         return summary, steps, chunks
 
     def test_map_reduce_saves_every_chunk_and_merge_summary(self):

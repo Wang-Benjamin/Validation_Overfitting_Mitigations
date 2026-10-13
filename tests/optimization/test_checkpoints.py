@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from fakes import RIGHT, WRONG, _example
 from validation_overfitting.datasets.base import DatasetBundle
+from validation_overfitting.datasets.splits import training_subset
+from validation_overfitting.evaluation.evaluate import evaluate_pass
 from validation_overfitting.optimization.feedback import _feedback_chunks
 from validation_overfitting.optimization.loop import RunSpec, run_experiment
 from validation_overfitting.optimization.proposer import SkillProposer
@@ -189,7 +191,9 @@ class CheckpointTests(unittest.TestCase):
                     restarts += 1
             self.assertEqual(restarts, 2)
             self.assertEqual(kills, {"summary": False, "scoring": False})
-            chunk_count = len(_feedback_chunks(store.load_predictions("train", 1), 200))
+            # The proposer sees the full graded records (saved files are slimmed).
+            sample = training_subset(BUNDLE.train, 3, seed=0, epoch=1, mode="per_epoch")
+            chunk_count = len(_feedback_chunks(evaluate_pass(sample, solver=Solver(Clock()), skill="")[1], 200))
             self.assertGreater(chunk_count, 1)
             # Summary steps before the kill were not repeated, and the candidates
             # were written once and reused after the second kill.

@@ -60,3 +60,38 @@ class RunLayoutTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlimRecordTests(unittest.TestCase):
+    def test_saved_predictions_are_slim_and_tasks_can_be_rejoined(self):
+        from fakes import FakeProposer, FakeSolver, _example
+        from validation_overfitting.datasets.base import DatasetBundle
+        from validation_overfitting.optimization.loop import RunSpec, run_experiment
+        from validation_overfitting.results.store import with_tasks
+
+        bundle = DatasetBundle(
+            name="harp", train=tuple(_example("train", index) for index in range(2)),
+            validation=tuple(_example("validation", index) for index in range(2)),
+            test=tuple(_example("test", index) for index in range(2)), revision="fixture", seed=0,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(temp)
+            run_experiment(bundle, solver=FakeSolver(), proposer=FakeProposer(), store=store,
+                           spec=RunSpec(model="m", dataset="harp", seed=0, validation_fraction=1.0, epochs=1, candidate_count=2))
+            train = store.load_predictions("train", 1)
+            self.assertEqual({tuple(sorted(record)) for record in train}, {("answer", "correct", "gold_answer", "id")})
+            self.assertEqual(train[0]["gold_answer"], "$1$")
+            baseline_test = store.load_predictions("test", 0)
+            candidate = store.load_predictions("validation", 1, candidate_index=0)
+            accepted_test = store.load_predictions("test", 1)
+            for records in (baseline_test, candidate, accepted_test):
+                self.assertTrue(all("task" not in record for record in records))
+            self.assertIn("parsed_gold", baseline_test[0]["details"])
+            self.assertNotIn("parsed_gold", candidate[0]["details"])
+            self.assertNotIn("parsed_gold", accepted_test[0]["details"])
+            self.assertEqual(candidate[0]["details"]["gold_answer"], "$1$")
+
+            rejoined = with_tasks(candidate, bundle)
+            self.assertEqual([record["task"] for record in rejoined], [example.task for example in bundle.validation])
+            with self.assertRaisesRegex(ValueError, "not in the dataset"):
+                with_tasks([{"id": "unknown"}], bundle)
