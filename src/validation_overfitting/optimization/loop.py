@@ -59,6 +59,26 @@ def _completed_epochs(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _record_extension(store: RunStore, spec: RunSpec, extend_epochs: int) -> int:
+    """Record a request for ``extend_epochs`` extra epochs in total; return the recorded total."""
+
+    if isinstance(extend_epochs, bool) or not isinstance(extend_epochs, int) or extend_epochs < 0:
+        raise ValueError("extend_epochs must be a nonnegative integer")
+    recorded = sum(
+        int(event["added_epochs"]) for event in store.load_history() if event.get("record_type") == "epochs_extended"
+    )
+    if extend_epochs > recorded:
+        store.append_event({
+            "record_type": "epochs_extended",
+            "added_epochs": extend_epochs - recorded,
+            "configured_epochs": spec.epochs,
+            "last_epoch": spec.epochs + extend_epochs,
+        })
+        progress(f"extending the run to {spec.epochs + extend_epochs} epochs ({extend_epochs} past the configured {spec.epochs})")
+        return extend_epochs
+    return recorded
+
+
 def _open_checkpoint(store: RunStore, stage: str) -> StageCheckpoint:
     checkpoint = store.checkpoint(stage)
     if checkpoint.files():
@@ -104,6 +124,7 @@ def run_experiment(
     proposer: ProposerProtocol,
     store: RunStore,
     spec: RunSpec,
+    extend_epochs: int = 0,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -112,6 +133,11 @@ def run_experiment(
     problems into incorrect answers. Every stage keeps a checkpoint (answers,
     summary state, candidates), so a restart continues where it stopped and
     the history equals that of an uninterrupted run.
+
+    ``extend_epochs`` lets the run continue past ``spec.epochs``: it is the
+    total number of extra epochs wanted, recorded as ``epochs_extended``
+    events, so repeating the same request adds nothing. The run stops after
+    ``spec.epochs`` plus all recorded extensions.
     """
 
     if spec.dataset != bundle.name:
@@ -228,7 +254,8 @@ def run_experiment(
         baseline_val_accuracy = val_accuracy
         baseline_test_accuracy = test_accuracy
 
-    for epoch in range(first_epoch, spec.epochs + 1):
+    last_epoch = spec.epochs + _record_extension(store, spec, extend_epochs)
+    for epoch in range(first_epoch, last_epoch + 1):
         checkpoint = _open_checkpoint(store, f"epoch_{epoch:03d}")
         pre_skill_version = skill_version
         pre_val_accuracy = val_accuracy
@@ -237,7 +264,7 @@ def run_experiment(
             bundle.train, spec.train_examples, seed=spec.seed, epoch=epoch, mode=spec.train_sampling
         )
         progress(
-            f"epoch {epoch}/{spec.epochs}: solving {len(epoch_train)} training problems; "
+            f"epoch {epoch}/{last_epoch}: solving {len(epoch_train)} training problems; "
             f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
         )
         train_accuracy, train_records = evaluate_pass(
@@ -352,7 +379,7 @@ def run_experiment(
         "dataset": spec.dataset,
         "seed": spec.seed,
         "validation_fraction": spec.validation_fraction,
-        "completed_epochs": spec.epochs,
+        "completed_epochs": last_epoch,
         "skill_version": skill_version,
         "validation_accuracy": val_accuracy,
         "test_accuracy": test_accuracy,

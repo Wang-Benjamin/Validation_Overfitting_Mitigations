@@ -27,7 +27,7 @@ datasets:
     # The test split depends only on split_seed; train/validation follow each run seed.
     split_seed: 0
 
-epochs: 20
+epochs: 10
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4

@@ -79,7 +79,7 @@ bash scripts/server/05_backup.sh
     api_base: http://localhost:8000/v1   # the local vLLM server
     api_base_env: QWEN_API_BASE          # this env var wins over api_base; 03_run.sh pins it to the local server
 
-epochs: 20
+epochs: 10
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 output_dir: results
 max_feedback_chars: 24000
@@ -141,6 +141,8 @@ Each run's results are in `results/<dataset>/<method>/<model>/val_<fraction>/see
 `results/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results/summary/`.
 
 **Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running the same `03_run.sh` command again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
+
+**Running longer:** `validation-overfitting run ... --extend-epochs N` lets finished runs continue to the configured epochs plus N. N is the total extension, so repeating the command (for example after a reset) adds nothing; `config.json` is unchanged and the extension is recorded in `metrics/history.jsonl`.
 
 **Back up before the server resets:** run `05_backup.sh` and download the file. After a reset, put it back with `06_restore.sh` before starting the experiment.
 

@@ -88,6 +88,7 @@ def run_configured(
     seeds: Iterable[int] | None = None,
     validation_fractions: Iterable[float] | None = None,
     plot: bool = True,
+    extend_epochs: int = 0,
 ) -> list[dict[str, Any]]:
     models, datasets, chosen_seeds, fractions = _selected_items(
         config,
@@ -169,6 +170,7 @@ def run_configured(
                             train_examples=config.train_examples,
                             train_sampling=config.train_sampling,
                         ),
+                        extend_epochs=extend_epochs,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)

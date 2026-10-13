@@ -21,6 +21,7 @@ def _run_command(args: argparse.Namespace) -> int:
         seeds=args.seed,
         validation_fractions=args.validation_fraction,
         plot=not args.no_plots,
+        extend_epochs=args.extend_epochs,
     )
     print(json.dumps(results, indent=2, sort_keys=True))
     return 0
@@ -69,6 +70,10 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--config", required=True, help="Path to experiment YAML")
     _add_filters(run)
     run.add_argument("--no-plots", action="store_true", help="Skip plotting until the plot command")
+    run.add_argument(
+        "--extend-epochs", type=int, default=0, metavar="N",
+        help="Let the selected runs continue N epochs past the configured epochs (N is the total; repeating it adds nothing)",
+    )
     run.set_defaults(func=_run_command)
     plot = commands.add_parser("plot", help="Generate figures from completed run artifacts")
     plot.add_argument("--runs-dir", required=True, help="Experiment output root")
