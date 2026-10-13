@@ -20,8 +20,9 @@ from .results.tables import write_summary_csv
 from .utils.hashing import _safe_token
 
 
-# The selection method of the current experiment: accept the best candidate
-# only if it is strictly better on the fixed validation subset.
+# The default selection method: accept the best candidate only if it is
+# strictly better on the fixed validation subset. Runs with another acceptance
+# rule go to that rule's method folder (see optimization/acceptance.py).
 METHOD = "greedy"
 
 
@@ -110,6 +111,8 @@ def run_configured(
         model.resolved_api_base()
 
     output_root = Path(config.output_dir)
+    rule = config.acceptance.to_rule()
+    method = rule.method
     results: list[dict[str, Any]] = []
     for dataset_config in datasets:
         if dataset_config.name == "harp" and importlib.util.find_spec("math_verify") is None:
@@ -146,11 +149,11 @@ def run_configured(
                     min_candidate_chars=config.proposer.min_candidate_chars,
                 )
                 shared_baseline = ensure_shared_baseline(
-                    baseline_directory(output_root, model.name, dataset_config.name, seed),
+                    baseline_directory(output_root, model.name, dataset_config.name, seed, method),
                     bundle, solver=solver, model=model.name, seed=seed,
                 )
                 for fraction in fractions:
-                    run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction)
+                    run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction, method)
                     store = RunStore(run_dir)
                     run_config = {
                         "model": model.public_dict(),
@@ -164,6 +167,7 @@ def run_configured(
                         "max_feedback_chars": config.max_feedback_chars,
                         "summary_mode": config.summary_mode,
                         "proposer": config.proposer.__dict__,
+                        "acceptance": config.acceptance.__dict__,
                     }
                     if config.train_examples is not None:
                         # Only added when set, so existing full-split runs keep resuming.
@@ -188,6 +192,7 @@ def run_configured(
                         extend_epochs=extend_epochs,
                         shared_baseline=shared_baseline,
                         after_epoch=(lambda store: generate_run_plots(store.run_dir)) if plot else None,
+                        acceptance=rule,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)

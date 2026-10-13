@@ -2,8 +2,8 @@
 
 Each epoch solves training problems with the current skill, asks the proposer
 for candidates, scores every candidate on the same validation subset, and
-accepts the best only if it is strictly better. The test split is evaluated
-only when a candidate is accepted.
+accepts the best according to the acceptance rule (by default only if it is
+strictly better). The test split is evaluated only when a candidate is accepted.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from ..results.checkpoints import StageCheckpoint
 from ..results.run_metrics import write_run_metrics
 from ..results.store import RunStore
 from ..utils.progress import progress
+from .acceptance import GREEDY, AcceptanceRule
 from .baseline import SharedBaseline, ensure_shared_baseline
 from .feedback import summary_steps
 from .proposer import _candidate_texts
@@ -177,6 +178,7 @@ def run_experiment(
     extend_epochs: int = 0,
     shared_baseline: SharedBaseline | None = None,
     after_epoch: Callable[[RunStore], None] | None = None,
+    acceptance: AcceptanceRule = GREEDY,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -376,8 +378,9 @@ def run_experiment(
             )
             candidate_scores.append(candidate_score)
 
-        best_index = max(range(len(candidate_scores)), key=candidate_scores.__getitem__)
-        accepted = candidate_scores[best_index] > val_accuracy
+        # The rule sees validation accuracies only.
+        decision = acceptance.decide(candidate_scores, val_accuracy)
+        best_index, accepted = decision.best_index, decision.accepted
         if accepted:
             candidate_skill = candidates[best_index]
             progress(

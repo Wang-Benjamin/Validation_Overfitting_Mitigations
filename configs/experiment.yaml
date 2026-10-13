@@ -38,6 +38,11 @@ max_feedback_chars: 24000
 # map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
 # rolling: fold chunks into one memory in order (the original protocol).
 summary_mode: map_reduce
+# Which candidate replaces the skill: greedy (strictly better on validation) or
+# threshold with min_gain (e.g. 0.01). The rule names the <method> results folder
+# (greedy, threshold_0p01, ...).
+acceptance:
+  rule: greedy
 proposer:
   # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
   min_candidate_chars: 200

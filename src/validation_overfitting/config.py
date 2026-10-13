@@ -105,6 +105,22 @@ class ProposerConfig:
 
 
 @dataclass(frozen=True)
+class AcceptanceConfig:
+    # greedy (strictly better) or threshold (better by at least min_gain);
+    # fresh_validation and thresholdout are documented TODOs.
+    rule: str = "greedy"
+    min_gain: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.to_rule()  # validates
+
+    def to_rule(self) -> Any:
+        from .optimization.acceptance import AcceptanceRule
+
+        return AcceptanceRule(self.rule, self.min_gain)
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     models: tuple[ModelConfig, ...]
     datasets: tuple[DatasetConfig, ...]
@@ -121,10 +137,13 @@ class ExperimentConfig:
     # rolling folds them into one memory in order (the original protocol).
     summary_mode: str = "map_reduce"
     proposer: ProposerConfig = ProposerConfig()
+    acceptance: AcceptanceConfig = AcceptanceConfig()
 
     def __post_init__(self) -> None:
         if isinstance(self.proposer, dict):
             object.__setattr__(self, "proposer", ProposerConfig(**self.proposer))
+        if isinstance(self.acceptance, dict):
+            object.__setattr__(self, "acceptance", AcceptanceConfig(**self.acceptance))
         if not self.models:
             raise ValueError("At least one model is required")
         if not self.datasets:
