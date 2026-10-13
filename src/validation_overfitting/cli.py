@@ -50,7 +50,7 @@ def _aggregate_command(args: argparse.Namespace) -> int:
 def _noise_command(args: argparse.Namespace) -> int:
     result = noise_configured(
         load_config(args.config), dataset=args.dataset, model=args.model, seed=args.seed,
-        repeats=args.repeats, placebo=args.placebo,
+        repeats=args.repeats, placebo=args.placebo, placebo_skills=args.placebo_skills,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
@@ -107,7 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     noise.add_argument("--model", required=True)
     noise.add_argument("--seed", type=int, required=True)
     noise.add_argument("--repeats", type=int, default=4, help="Validation repeats, the shared baseline included")
-    noise.add_argument("--placebo", action="store_true", help="Also score the placebo skills (configs/placebo_skills.yaml)")
+    noise.add_argument("--placebo", action="store_true", help="Also run the placebo selection control")
+    noise.add_argument("--placebo-skills", default="configs/placebo_skills.yaml", help="Placebo skills YAML")
     noise.set_defaults(func=_noise_command)
     estimate = commands.add_parser("estimate", help="Estimate model calls from dataset sizes")
     estimate.add_argument("--config", required=True, help="Path to experiment YAML")

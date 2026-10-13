@@ -12,6 +12,7 @@ from .datasets.splits import validation_subset
 from .llm.client import make_dspy_lm
 from .llm.solver import Solver
 from .measurement.noise import measure_noise
+from .measurement.placebo import load_placebo_skills, measure_placebo
 from .optimization.baseline import ensure_shared_baseline
 from .optimization.loop import RunSpec, run_experiment
 from .optimization.proposer import SkillProposer
@@ -302,6 +303,7 @@ def noise_configured(
     seed: int,
     repeats: int = 4,
     placebo: bool = False,
+    placebo_skills: str | Path = "configs/placebo_skills.yaml",
 ) -> dict[str, Any]:
     """Measure evaluation noise (and with ``placebo``, the placebo selection control) for one seed.
 
@@ -338,4 +340,9 @@ def noise_configured(
         ),
         "directory": str(directory),
     }
+    if placebo:
+        result["placebo"] = measure_placebo(
+            directory, bundle, baseline, solver=solver, skills=load_placebo_skills(placebo_skills),
+            fractions=config.validation_fractions, seed=seed, rule=config.acceptance.to_rule(),
+        )
     return result
