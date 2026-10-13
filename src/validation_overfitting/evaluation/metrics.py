@@ -8,7 +8,9 @@ metric.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import math
 from math import isfinite
+import statistics
 from typing import Any, Iterable, Mapping
 
 
@@ -101,3 +103,30 @@ def validation_test_gain_gap(
     return (validation_accuracy - baseline_validation_accuracy) - (
         test_accuracy - baseline_test_accuracy
     )
+
+
+def mean_std(values: Iterable[float | int | None]) -> dict[str, float | int | None]:
+    """Mean and sample standard deviation of the defined values (std is None for fewer than two)."""
+
+    defined = [float(value) for value in values if value is not None]
+    if not defined:
+        return {"mean": None, "std": None, "n": 0}
+    std = statistics.stdev(defined) if len(defined) > 1 else None
+    return {"mean": statistics.fmean(defined), "std": std, "n": len(defined)}
+
+
+def mcnemar_exact(gained: int, lost: int) -> float:
+    """Two-sided exact McNemar p-value from the discordant pairs.
+
+    ``gained`` counts questions the new skill answers correctly and the old
+    one does not; ``lost`` the reverse. Under no difference, each discordant
+    pair is a fair coin flip, so the p-value is twice the smaller binomial tail.
+    """
+
+    if gained < 0 or lost < 0:
+        raise ValueError("discordant counts must be nonnegative")
+    n = gained + lost
+    if n == 0:
+        return 1.0
+    tail = sum(math.comb(n, k) for k in range(min(gained, lost) + 1)) / 2**n
+    return min(1.0, 2 * tail)

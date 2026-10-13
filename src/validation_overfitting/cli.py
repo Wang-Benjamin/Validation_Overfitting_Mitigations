@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .config import load_config
 from .pipeline import estimate_configured, run_configured, summary_directory
+from .results.aggregate import aggregate_runs
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.tables import write_summary_csv
 
@@ -36,6 +37,12 @@ def _plot_command(args: argparse.Namespace) -> int:
     paths.extend(generate_comparison_plots(run_dirs, summary_directory(root) / "comparison_plots"))
     if run_dirs:
         paths.append(write_summary_csv(run_dirs, summary_directory(root) / "summary.csv"))
+    print(json.dumps([str(path) for path in paths], indent=2))
+    return 0
+
+
+def _aggregate_command(args: argparse.Namespace) -> int:
+    paths = aggregate_runs(args.runs_dir)
     print(json.dumps([str(path) for path in paths], indent=2))
     return 0
 
@@ -78,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     plot = commands.add_parser("plot", help="Generate figures from completed run artifacts")
     plot.add_argument("--runs-dir", required=True, help="Experiment output root")
     plot.set_defaults(func=_plot_command)
+    aggregate = commands.add_parser(
+        "aggregate", help="Write aggregate.json (mean and std over seeds per fraction) and summary.csv per model"
+    )
+    aggregate.add_argument("--runs-dir", required=True, help="Experiment output root, e.g. results_v2")
+    aggregate.set_defaults(func=_aggregate_command)
     estimate = commands.add_parser("estimate", help="Estimate model calls from dataset sizes")
     estimate.add_argument("--config", required=True, help="Path to experiment YAML")
     _add_filters(estimate)

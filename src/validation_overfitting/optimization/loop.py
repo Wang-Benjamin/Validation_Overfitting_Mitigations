@@ -11,13 +11,14 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import time
-from typing import Any, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 from ..datasets.base import DatasetBundle
 from ..datasets.splits import _ids_hash, training_subset, validation_subset
 from ..evaluation.evaluate import evaluate_pass
 from ..llm.client import lm_tokens, token_delta
 from ..results.checkpoints import StageCheckpoint
+from ..results.run_metrics import write_run_metrics
 from ..results.store import RunStore
 from ..utils.progress import progress
 from .baseline import SharedBaseline, ensure_shared_baseline
@@ -175,6 +176,7 @@ def run_experiment(
     spec: RunSpec,
     extend_epochs: int = 0,
     shared_baseline: SharedBaseline | None = None,
+    after_epoch: Callable[[RunStore], None] | None = None,
 ) -> dict[str, Any]:
     """Run or resume one model–dataset–seed–validation-size experiment.
 
@@ -191,7 +193,8 @@ def run_experiment(
 
     The empty-skill baseline comes from ``shared_baseline``, scored once per
     (dataset, method, model, seed); without one, it is scored into the run
-    folder's ``baseline/``.
+    folder's ``baseline/``. After the baseline and after every epoch the
+    metric files are rewritten and ``after_epoch`` (e.g. plotting) runs.
     """
 
     if spec.dataset != bundle.name:
@@ -297,6 +300,7 @@ def run_experiment(
         }
         store.save_baseline(baseline_event)
         store.append_event(baseline_event)
+        write_run_metrics(store)
         progress(f"baseline: validation {val_accuracy:.2%} on the selected questions, test {test_accuracy:.2%}")
         far_numerator = far_denominator = 0
         first_epoch = 1
@@ -428,6 +432,9 @@ def run_experiment(
             event["train_ids_sha256"] = _ids_hash(epoch_train)
         store.append_event(event)
         checkpoint.remove()
+        write_run_metrics(store)
+        if after_epoch is not None:
+            after_epoch(store)
         progress(
             f"epoch {epoch} done: validation {val_accuracy:.2%}, test {test_accuracy:.2%} "
             f"({'accepted a new skill' if accepted else 'kept the previous skill'})"

@@ -187,6 +187,7 @@ def run_configured(
                         ),
                         extend_epochs=extend_epochs,
                         shared_baseline=shared_baseline,
+                        after_epoch=(lambda store: generate_run_plots(store.run_dir)) if plot else None,
                     )
                     result["run_dir"] = str(run_dir)
                     results.append(result)
