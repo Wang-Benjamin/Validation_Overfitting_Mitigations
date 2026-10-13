@@ -10,6 +10,7 @@ the DSPy evaluation path. The SHA-256 of each written file must match
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -93,7 +94,10 @@ def _file_hashes(root: Path) -> dict[str, str]:
 
 def _run_variant(solver_factory) -> tuple[dict[str, str], list[dict]]:
     with tempfile.TemporaryDirectory() as temp:
+        ticks = itertools.count()
         with (
+            # Stage timings in history.jsonl must not vary between runs.
+            patch("validation_overfitting.optimization.loop._clock", side_effect=lambda: float(next(ticks))),
             patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=_bundle()),
             patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
             patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: solver_factory()),

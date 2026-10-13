@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import random
 import tempfile
@@ -111,11 +112,19 @@ def _run_until_done(run_dir: Path, clock: Clock, mode: str = "map_reduce") -> in
 
 
 def _files(run_dir: Path) -> dict[str, bytes]:
-    return {
+    """Every run file; the history without its per-stage timings and token counts."""
+
+    files = {
         path.relative_to(run_dir).as_posix(): path.read_bytes()
         for path in sorted(run_dir.rglob("*"))
         if path.is_file() and path.name != "restarts.jsonl"
     }
+    events = [json.loads(line) for line in files.pop("metrics/history.jsonl").splitlines()]
+    for event in events:
+        event.pop("timing_s", None)
+        event.pop("lm_tokens", None)
+    files["metrics/history.jsonl"] = json.dumps(events, sort_keys=True).encode()
+    return files
 
 
 class CheckpointTests(unittest.TestCase):

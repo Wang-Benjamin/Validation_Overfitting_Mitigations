@@ -8,12 +8,15 @@ only when a candidate is accepted.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Protocol
+import time
+from typing import Any, Iterator, Protocol
 
 from ..datasets.base import DatasetBundle
 from ..datasets.splits import _ids_hash, training_subset, validation_subset
 from ..evaluation.evaluate import evaluate_pass
+from ..llm.client import lm_tokens, token_delta
 from ..results.checkpoints import StageCheckpoint
 from ..results.store import RunStore
 from ..utils.progress import progress
@@ -51,6 +54,39 @@ class RunSpec:
             raise ValueError("train_examples must be positive")
         if self.train_sampling not in {"fixed", "per_epoch"}:
             raise ValueError("train_sampling must be 'fixed' or 'per_epoch'")
+
+
+# Wall clock for stage timings; tests replace it to make timings deterministic.
+_clock = time.monotonic
+
+
+class _StageMeter:
+    """Wall time and LM tokens of each stage of one epoch, for its history event.
+
+    Times cover only the work done by this process, so a stage resumed from a
+    checkpoint shows less time. Tokens come from the counting LM of the
+    solver or the proposer, and are None for models without a counter.
+    """
+
+    def __init__(self, solver: Any, proposer: Any, resumed: bool):
+        self._owners = {"solver": solver, "proposer": proposer}
+        self.timing: dict[str, Any] = {"resumed_from_checkpoint": resumed}
+        self.tokens: dict[str, Any] = {}
+
+    @contextmanager
+    def stage(self, name: str, owner: str, *, repeated: bool = False) -> Iterator[None]:
+        before = lm_tokens(self._owners[owner])
+        started = _clock()
+        yield
+        elapsed = round(_clock() - started, 3)
+        after = lm_tokens(self._owners[owner])
+        tokens = token_delta(after, before) if before is not None and after is not None else None
+        if repeated:
+            self.timing.setdefault(name, []).append(elapsed)
+            self.tokens.setdefault(name, []).append(tokens)
+        else:
+            self.timing[name] = elapsed
+            self.tokens[name] = tokens
 
 
 def _completed_epochs(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -111,6 +147,7 @@ def _propose(
     checkpoint: StageCheckpoint,
     store: RunStore,
     epoch: int,
+    meter: _StageMeter,
 ) -> list[str]:
     """Summarize then write candidates, resuming the summary from its checkpoint when supported.
 
@@ -119,10 +156,13 @@ def _propose(
     """
 
     if hasattr(proposer, "summarize") and hasattr(proposer, "write_candidates"):
-        summary = proposer.summarize(skill, records, domain, state_path=checkpoint.summary_state)
+        with meter.stage("summary", "proposer"):
+            summary = proposer.summarize(skill, records, domain, state_path=checkpoint.summary_state)
         store.save_summary(epoch, summary, summary_steps(checkpoint.summary_state))
-        return proposer.write_candidates(skill, summary, count, domain)
-    return proposer.propose(skill, records, count, domain)
+        with meter.stage("candidate_writing", "proposer"):
+            return proposer.write_candidates(skill, summary, count, domain)
+    with meter.stage("summary_and_candidate_writing", "proposer"):
+        return proposer.propose(skill, records, count, domain)
 
 
 def run_experiment(
@@ -275,9 +315,11 @@ def run_experiment(
             f"epoch {epoch}/{last_epoch}: solving {len(epoch_train)} training problems; "
             f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
         )
-        train_accuracy, train_records = evaluate_pass(
-            epoch_train, solver=solver, skill=current_skill, answer_log=checkpoint.answers("train")
-        )
+        meter = _StageMeter(solver, proposer, resumed=bool(checkpoint.files()))
+        with meter.stage("train_solve", "solver"):
+            train_accuracy, train_records = evaluate_pass(
+                epoch_train, solver=solver, skill=current_skill, answer_log=checkpoint.answers("train")
+            )
         store.save_predictions("train", epoch, train_records)
         candidates = checkpoint.load_candidates()
         if candidates is None:
@@ -286,7 +328,10 @@ def run_experiment(
                 f"then writing {spec.candidate_count} candidate skills"
             )
             candidates = _candidate_texts(
-                _propose(proposer, current_skill, train_records, spec.candidate_count, bundle.name, checkpoint, store, epoch),
+                _propose(
+                    proposer, current_skill, train_records, spec.candidate_count, bundle.name,
+                    checkpoint, store, epoch, meter,
+                ),
                 spec.candidate_count,
             )
             # Saved before scoring: the proposer samples, so regenerating after
@@ -302,12 +347,13 @@ def run_experiment(
                 f"epoch {epoch}: scoring candidate {index + 1}/{len(candidates)} "
                 f"on {len(selected_val)} validation problems"
             )
-            candidate_score, candidate_records = evaluate_pass(
-                selected_val,
-                solver=solver,
-                skill=candidate_skill,
-                answer_log=checkpoint.answers(f"candidate_{index:02d}"),
-            )
+            with meter.stage("candidates", "solver", repeated=True):
+                candidate_score, candidate_records = evaluate_pass(
+                    selected_val,
+                    solver=solver,
+                    skill=candidate_skill,
+                    answer_log=checkpoint.answers(f"candidate_{index:02d}"),
+                )
             progress(
                 f"epoch {epoch}: candidate {index + 1} validation {candidate_score:.2%} "
                 f"(to beat: {val_accuracy:.2%})"
@@ -333,9 +379,10 @@ def run_experiment(
                 f"epoch {epoch}: accepted candidate {best_index + 1}; "
                 f"scoring {len(bundle.test)} test problems"
             )
-            next_test_accuracy, test_records = evaluate_pass(
-                bundle.test, solver=solver, skill=candidate_skill, answer_log=checkpoint.answers("test")
-            )
+            with meter.stage("test", "solver"):
+                next_test_accuracy, test_records = evaluate_pass(
+                    bundle.test, solver=solver, skill=candidate_skill, answer_log=checkpoint.answers("test")
+                )
             skill_version += 1
             store.save_skill(skill_version, candidate_skill)
             store.save_predictions("test", epoch, test_records)
@@ -372,6 +419,9 @@ def run_experiment(
             "far_denominator": far_denominator,
             "far_rate": far_numerator / far_denominator if far_denominator else None,
         }
+        # Per-stage wall time and LM tokens; they differ between otherwise equal runs.
+        event["timing_s"] = meter.timing
+        event["lm_tokens"] = meter.tokens
         if spec.train_examples is not None:
             event["train_size"] = len(epoch_train)
             event["train_ids_sha256"] = _ids_hash(epoch_train)
