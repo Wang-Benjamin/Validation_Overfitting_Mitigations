@@ -18,6 +18,15 @@ same fixed validation subset. A candidate replaces the incumbent only when its
 validation accuracy is strictly higher. The test set is evaluated at baseline
 and after accepted changes; its results never enter proposal or selection prompts.
 
+The current error-grounded proposer summarizes training failures as an evidence
+ledger with counts and record IDs, then gives each candidate a different failed
+training example to inspect. Candidates are asked for a transferable
+trigger/action/check rule. Prior candidate texts are used to regenerate exact
+repeats and minor rewrites before validation scoring; prior validation and test
+scores are not supplied to the proposer. The writer's training-only dossier is
+saved in `train/epoch_NNN_error_evidence.jsonl`. This protocol is tagged
+`error_grounded_v1` and uses `results_v3` to keep older runs separate.
+
 The default design uses 10 epochs, seeds 0–2, four candidates per epoch, and
 nested 25%, 50%, and 100% validation subsets. Accuracy is the fraction of
 examples graded correct. FAR is the fraction of accepted skill changes whose

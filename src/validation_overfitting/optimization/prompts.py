@@ -15,21 +15,27 @@ _SOLVER_INSTRUCTIONS = (
 
 
 _SUMMARY_INSTRUCTIONS = (
-    "Update a compact memory of patterns in TRAINING feedback. Read every "
-    "character of this feedback chunk, including any continuation of a split "
-    "record. Preserve concrete, generalizable lessons and failure modes; do not "
-    "memorize reference answers or copy examples into the skill. The next chunk "
-    "will receive only your updated memory. Keep it concise: the updated memory "
-    "must be at most max_summary_chars characters, so merge overlapping lessons "
-    "and drop the least useful ones instead of only appending."
+    "Analyze only TRAINING feedback. A record with correct=false is an error; "
+    "correct=true is context, not an error. Read every character of the chunk, "
+    "including fragments of split records. Write a compact error ledger, not a "
+    "description of the domain or a paraphrase of a skill document. For each "
+    "failure mode give: number of supporting errors in the records you have "
+    "seen, 1-2 record_index or example_id values, the observable wrong step "
+    "or answer, a plausible cause (mark uncertainty), and a reusable "
+    "trigger -> action -> verification rule. Distinguish a missing final answer "
+    "from a wrong mathematical result. Do not claim recurrence from one case, "
+    "invent counts, or copy task-specific answers into a rule. Merge overlapping "
+    "modes and retain the strongest at most eight. If there are no errors, say "
+    "so. Keep the ledger under max_summary_chars characters."
 )
 
 
 # Sent in place of a feedback chunk when an updated memory is over the limit.
 _SUMMARY_COMPRESSION_REQUEST = (
     "[No new feedback. The memory above is {length} characters, over the limit "
-    "of {limit}. Rewrite it in at most {limit} characters: merge overlapping "
-    "lessons, keep the most general and most frequent ones, and drop the rest.]"
+    "of {limit}. Rewrite it in at most {limit} characters. Keep error counts, "
+    "supporting record IDs, observable failure, and trigger/action/check rules "
+    "for the strongest modes; drop generic commentary first.]"
 )
 _MAX_SUMMARY_COMPRESSIONS = 2
 
@@ -37,9 +43,10 @@ _MAX_SUMMARY_COMPRESSIONS = 2
 # Small models tend to copy an earlier candidate shown in the prompt verbatim.
 # After such a duplicate, the earlier candidates are hidden and replaced by this note.
 _DUPLICATE_RETRY_NOTE = (
-    "[Your previous attempt repeated an earlier candidate word for word. The "
-    "earlier candidates are hidden from this attempt. Write a new skill document "
-    "that takes a clearly different approach: different emphasis, structure, or methods.]"
+    "[Your previous attempt repeated the incumbent or a previously evaluated "
+    "candidate, or only deleted/rephrased its text. The earlier candidates are hidden "
+    "from this attempt. Add a genuinely new trigger/action/check procedure "
+    "grounded in the assigned training error.]"
 )
 
 
@@ -50,24 +57,39 @@ _SHORT_RETRY_NOTE = (
     "{minimum} characters.]"
 )
 
+_UNFOCUSED_RETRY_NOTE = (
+    "[The previous skill had no Error-driven correction section with a "
+    "recognizable WHEN/IF trigger and a concrete CHECK/VERIFY step. Rewrite "
+    "the full skill with such a section grounded in the assigned training error.]"
+)
+
 _PROPOSAL_INSTRUCTIONS = (
     "Write one complete replacement skill document for future tasks in this "
-    "domain. Use only the current skill and summarized TRAINING feedback. "
-    "Include transferable methods and checks, not task-specific answers. "
-    "Produce a distinct candidate for the requested candidate number. "
-    "Return only the complete replacement skill document."
+    "domain. Use only the incumbent skill and TRAINING summary/evidence. "
+    "First inspect the example named by focus_error_id in training_evidence. "
+    "Infer a generalizable failure mechanism; the grader symptom alone is not "
+    "a root cause. Check the summary for other support and do not call a "
+    "single example a recurring error. Preserve useful incumbent procedures. "
+    "Add a short 'Error-driven correction' section with at least one specific "
+    "WHEN (recognizable trigger) -> DO (concrete operation) -> CHECK (decisive "
+    "verification) rule. A generic instruction to be careful, check work, or "
+    "know algebra is insufficient. Each candidate should address a different "
+    "failure pattern or use a materially different corrective procedure. "
+    "Do not reproduce task text, reference answers, record IDs, or a broad "
+    "survey of the domain. If the dossier has no errors, label the new rule "
+    "as an unverified hypothesis. Return only the complete skill document."
 )
 
 
 # Map-reduce summary: chunk summaries use _SUMMARY_INSTRUCTIONS with an empty
 # previous memory; this instruction merges them.
 _MERGE_INSTRUCTIONS = (
-    "Merge partial memories of TRAINING feedback into one compact memory. Each "
-    "partial memory summarizes a different part of the same training feedback. "
-    "Keep every concrete, generalizable lesson and failure mode; combine lessons "
-    "that say the same thing, keeping the most specific wording, and favor "
-    "lessons that recur across partial memories. Do not memorize reference "
-    "answers or copy examples into the skill. The merged memory must be at most "
-    "max_summary_chars characters, so drop the least useful lessons instead of "
-    "exceeding it."
+    "Merge error ledgers from disjoint TRAINING chunks. Keep at most eight "
+    "specific failure modes. For matching modes, sum their supporting error "
+    "counts and retain 1-2 real record IDs; for unrelated modes, keep them "
+    "separate. Each mode must retain an observable mistake, a plausible cause "
+    "marked as uncertain when needed, and a trigger -> action -> verification "
+    "rule. Prefer well-supported, transferable corrections. Do not turn the "
+    "ledger into generic domain advice, invent evidence, or copy reference "
+    "answers. Keep it under max_summary_chars characters."
 )

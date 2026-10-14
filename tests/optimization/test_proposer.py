@@ -60,6 +60,7 @@ class ProposerTests(unittest.TestCase):
             list(range(1, len(summary_calls) + 1)),
         )
         self.assertTrue(all(call["total_chunks"] == len(summary_calls) for call in summary_calls))
+        self.assertTrue(all("current_skill" not in call for call in summary_calls))
         self.assertEqual(summary_calls[0]["previous_summary"], "")
         self.assertEqual(summary_calls[1]["previous_summary"], "seen-through-1")
         all_chunks = "".join(str(call["feedback_chunk"]) for call in summary_calls)
@@ -196,7 +197,14 @@ class ProposerTests(unittest.TestCase):
                     summary_calls.append(kwargs)
                     return SimpleNamespace(updated_summary=f"summary-{len(summary_calls)}")
                 candidate_calls.append(kwargs)
-                return SimpleNamespace(skill_document=f"candidate-{kwargs['candidate_number']}")
+                rule = (
+                    "When a denominator might vanish, list its zero cases first and verify each in the original equation."
+                    if kwargs["candidate_number"] == 1 else
+                    "When a geometry diagram suggests equal angles, derive each angle from a named theorem and check that all triangle sums agree."
+                )
+                return SimpleNamespace(skill_document=(
+                    f"candidate-{kwargs['candidate_number']}\n## Error-driven correction\n{rule}"
+                ))
 
         fake_dspy = SimpleNamespace(
             Module=FakeModule,
@@ -216,7 +224,8 @@ class ProposerTests(unittest.TestCase):
                 2,
                 "math",
             )
-        self.assertEqual(result, ["candidate-1", "candidate-2"])
+        self.assertEqual(len(result), 2)
+        self.assertTrue(all("## Error-driven correction" in text for text in result))
         self.assertEqual(len(summary_calls), 1)
         self.assertEqual([call["candidate_number"] for call in candidate_calls], [1, 2])
         self.assertEqual(candidate_calls[0]["training_summary"], "summary-1")

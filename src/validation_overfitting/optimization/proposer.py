@@ -8,25 +8,70 @@ allow tests without a model endpoint or DSPy.
 from __future__ import annotations
 
 from contextlib import nullcontext
+from difflib import SequenceMatcher
 from pathlib import Path
+import re
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ..llm.client import _predictor, _read_output, _require_dspy
 from ..utils.parallel import parallel_map
 from ..utils.progress import progress
 from ..config import SUMMARY_MODES
 from ..evaluation.evaluate import _num_threads
+from .evidence import TrainingErrorDossier, training_error_dossier
 from .feedback import _summarize_feedback, _summarize_map_reduce
 from .prompts import (
     _DUPLICATE_RETRY_NOTE,
     _SHORT_RETRY_NOTE,
+    _UNFOCUSED_RETRY_NOTE,
     _MERGE_INSTRUCTIONS,
     _PROPOSAL_INSTRUCTIONS,
     _SUMMARY_INSTRUCTIONS,
 )
 
-_MERGE_SIGNATURE = "domain, current_skill, partial_summaries, partial_count, max_summary_chars -> merged_summary"
+_SUMMARY_SIGNATURE = (
+    "domain, previous_summary, feedback_chunk, chunk_number, total_chunks, "
+    "max_summary_chars -> updated_summary"
+)
+_MERGE_SIGNATURE = "domain, partial_summaries, partial_count, max_summary_chars -> merged_summary"
+_CANDIDATE_SIGNATURE = (
+    "domain, current_skill, training_summary, training_evidence, focus_error_id, "
+    "candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document"
+)
+PROPOSER_PROTOCOL = "error_grounded_v1"
+
+
+def _canonical_skill(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _minor_rewrite(candidate: str, previous: str) -> bool:
+    """Reject a near copy that adds fewer than 12 words of new procedure.
+
+    A small focused addition is allowed; deleting or lightly rewording the
+    incumbent, as seen in the plateau run, is not a new proposal.
+    """
+
+    new_words = re.findall(r"\w+", candidate.casefold())
+    old_words = re.findall(r"\w+", previous.casefold())
+    matcher = SequenceMatcher(None, old_words, new_words, autojunk=False)
+    if matcher.ratio() < 0.88:
+        return False
+    changed_words = sum(j2 - j1 for tag, _, _, j1, j2 in matcher.get_opcodes() if tag != "equal")
+    return changed_words < 12
+
+
+def _has_error_rule(candidate: str) -> bool:
+    """Check the required structure; the model still decides the mathematics."""
+
+    match = re.search(r"(?im)^\s{0,3}#{0,4}\s*error[- ]driven correction\b", candidate)
+    if match is None:
+        return False
+    section = candidate[match.end():].casefold()
+    return bool(re.search(r"\b(?:when|if)\b", section)) and bool(
+        re.search(r"\b(?:check|verify|test)\b", section)
+    )
 
 
 def _write_candidates(
@@ -40,14 +85,18 @@ def _write_candidates(
     max_duplicate_retries: int,
     threads: int = 1,
     min_candidate_chars: int = 0,
+    dossier: TrainingErrorDossier | None = None,
+    avoid_skills: Sequence[str] = (),
+    require_error_rule: bool = False,
 ) -> list[str]:
     """Write ``count`` distinct replacement skills from the training summary, concurrently.
 
     Every candidate is written on its own thread, so a first attempt sees no
     earlier candidates. A candidate that repeats the current skill or a
-    lower-numbered candidate, or is shorter than ``min_candidate_chars``, is
-    regenerated with a retry note in place of earlier candidates, up to
-    ``max_duplicate_retries`` times.
+    lower-numbered or previously evaluated candidate, or is shorter than
+    ``min_candidate_chars``, is regenerated with a retry note in place of
+    earlier candidates, up to ``max_duplicate_retries`` times. Live proposals
+    also need an error-driven correction section when training errors exist.
     """
 
     started = time.monotonic()
@@ -62,6 +111,11 @@ def _write_candidates(
             domain=domain,
             current_skill=skill,
             training_summary=memory,
+            training_evidence=dossier.text if dossier is not None else "",
+            focus_error_id=(
+                dossier.focus_ids[index % len(dossier.focus_ids)]
+                if dossier is not None and dossier.focus_ids else "none"
+            ),
             candidate_number=index + 1,
             candidate_count=count,
             candidate_attempt=attempts[index],
@@ -73,7 +127,8 @@ def _write_candidates(
     while pending:
         for index, text in zip(pending, parallel_map(write, pending, threads)):
             candidates[index] = text
-        seen = {skill.strip()} if skill.strip() else set()
+        previous_skills = [text for text in (skill, *avoid_skills) if text.strip()]
+        seen = {_canonical_skill(text) for text in previous_skills}
         repeated = []
         for index, candidate in enumerate(candidates):
             if len(candidate) < min_candidate_chars:
@@ -83,15 +138,22 @@ def _write_candidates(
                     f"candidate {index + 1}: rejected attempt {attempts[index]}, {len(candidate)} characters "
                     f"is under min_candidate_chars={min_candidate_chars}; retrying"
                 )
-            elif candidate in seen:
+            elif require_error_rule and dossier is not None and dossier.focus_ids and not _has_error_rule(candidate):
+                repeated.append(index)
+                retry_notes[index] = _UNFOCUSED_RETRY_NOTE
+                progress(f"candidate {index + 1}: missing an error-driven correction rule; retrying")
+            elif _canonical_skill(candidate) in seen or any(
+                _minor_rewrite(candidate, previous) for previous in previous_skills
+            ):
                 repeated.append(index)
                 retry_notes[index] = _DUPLICATE_RETRY_NOTE
                 progress(
-                    f"candidate {index + 1}: rejected attempt {attempts[index]}, it repeats the current skill "
-                    "or an earlier candidate; retrying without showing the earlier candidates"
+                    f"candidate {index + 1}: rejected attempt {attempts[index]}, it repeats or only lightly "
+                    "rewrites an earlier skill; retrying without showing earlier candidates"
                 )
             else:
-                seen.add(candidate)
+                seen.add(_canonical_skill(candidate))
+                previous_skills.append(candidate)
         for index in repeated:
             if attempts[index] > max_duplicate_retries:
                 raise ValueError(
@@ -149,6 +211,8 @@ def _run_proposal(
         candidate_generator=candidate_generator,
         call=call,
         max_duplicate_retries=max_duplicate_retries,
+        dossier=training_error_dossier(records),
+        require_error_rule=True,
     )
     return memory, candidates
 
@@ -168,16 +232,10 @@ def _skill_proposer_program(
         def __init__(self) -> None:
             super().__init__()
             self.summarizer = dspy.Predict(
-                dspy.Signature(
-                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
-                    _SUMMARY_INSTRUCTIONS,
-                )
+                dspy.Signature(_SUMMARY_SIGNATURE, _SUMMARY_INSTRUCTIONS)
             )
             self.candidate_generator = dspy.Predict(
-                dspy.Signature(
-                    "domain, current_skill, training_summary, candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document",
-                    _PROPOSAL_INSTRUCTIONS,
-                )
+                dspy.Signature(_CANDIDATE_SIGNATURE, _PROPOSAL_INSTRUCTIONS)
             )
             self.merger = dspy.Predict(dspy.Signature(_MERGE_SIGNATURE, _MERGE_INSTRUCTIONS))
 
@@ -265,7 +323,7 @@ class SkillProposer:
                 summary_predictor
                 if summary_predictor is not None
                 else _predictor(
-                    "domain, current_skill, previous_summary, feedback_chunk, chunk_number, total_chunks, max_summary_chars -> updated_summary",
+                    _SUMMARY_SIGNATURE,
                     _SUMMARY_INSTRUCTIONS,
                 )
             )
@@ -273,7 +331,7 @@ class SkillProposer:
                 proposal_predictor
                 if proposal_predictor is not None
                 else _predictor(
-                    "domain, current_skill, training_summary, candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document",
+                    _CANDIDATE_SIGNATURE,
                     _PROPOSAL_INSTRUCTIONS,
                 )
             )
@@ -335,7 +393,11 @@ class SkillProposer:
             state_path=state_path,
         )
 
-    def write_candidates(self, skill: str, summary: str, count: int, domain: str) -> list[str]:
+    def write_candidates(
+        self, skill: str, summary: str, count: int, domain: str, *,
+        records: list[dict] | None = None, dossier: TrainingErrorDossier | None = None,
+        avoid_skills: Sequence[str] = (),
+    ) -> list[str]:
         return _write_candidates(
             skill,
             summary,
@@ -346,11 +408,16 @@ class SkillProposer:
             max_duplicate_retries=self.max_duplicate_retries,
             threads=self.threads or _num_threads(),
             min_candidate_chars=self.min_candidate_chars,
+            dossier=dossier if dossier is not None else (
+                training_error_dossier(records) if records is not None else None
+            ),
+            avoid_skills=avoid_skills,
+            require_error_rule=self._proposal_uses_dspy,
         )
 
     def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
         _check_proposal_inputs(skill, records, count, domain)
-        return self.write_candidates(skill, self.summarize(skill, records, domain), count, domain)
+        return self.write_candidates(skill, self.summarize(skill, records, domain), count, domain, records=records)
 
 
 def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:
@@ -363,4 +430,4 @@ def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:
     return texts
 
 
-__all__ = ["SkillProposer"]
+__all__ = ["PROPOSER_PROTOCOL", "SkillProposer"]

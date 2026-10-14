@@ -15,7 +15,7 @@ from .measurement.noise import measure_noise
 from .measurement.placebo import load_placebo_skills, measure_placebo
 from .optimization.baseline import ensure_shared_baseline
 from .optimization.loop import RunSpec, run_experiment
-from .optimization.proposer import SkillProposer
+from .optimization.proposer import PROPOSER_PROTOCOL, SkillProposer
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.store import RunStore, save_dataset_info
 from .results.tables import write_summary_csv
@@ -158,6 +158,7 @@ def run_configured(
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction, method)
                     store = RunStore(run_dir)
                     run_config = {
+                        "proposer_protocol": PROPOSER_PROTOCOL,
                         "model": model.public_dict(),
                         "resolved_api_base": model.resolved_api_base(),
                         "dataset": dataset_config.name,

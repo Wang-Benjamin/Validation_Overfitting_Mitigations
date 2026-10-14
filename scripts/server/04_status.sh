@@ -17,7 +17,7 @@ if [ -f "$LOG_DIR/vllm.log" ]; then
   grep "throughput" "$LOG_DIR/vllm.log" | tail -1
 fi
 
-for history in $(find results_v2 results runs* -path "*$MODEL_NAME*" -name history.jsonl 2>/dev/null | sort); do
+for history in $(find results_v3 results_v2 results runs* -path "*$MODEL_NAME*" -name history.jsonl 2>/dev/null | sort); do
   run="$(dirname "$history")"
   [ "$(basename "$run")" = metrics ] && run="$(dirname "$run")"
   echo

@@ -23,6 +23,7 @@ from ..results.store import RunStore
 from ..utils.progress import progress
 from .acceptance import GREEDY, AcceptanceRule
 from .baseline import SharedBaseline, ensure_shared_baseline
+from .evidence import training_error_dossier
 from .feedback import summary_steps
 from .proposer import _candidate_texts
 
@@ -162,8 +163,18 @@ def _propose(
         with meter.stage("summary", "proposer"):
             summary = proposer.summarize(skill, records, domain, state_path=checkpoint.summary_state)
         store.save_summary(epoch, summary, summary_steps(checkpoint.summary_state))
+        dossier = training_error_dossier(records)
+        store.save_training_evidence(epoch, dossier.text)
+        prior_skills = store.prior_candidate_skills(epoch)
+        progress(
+            f"epoch {epoch}: candidate writer has {len(dossier.focus_ids)} sampled training errors "
+            f"and {len(prior_skills)} prior skill texts to avoid"
+        )
         with meter.stage("candidate_writing", "proposer"):
-            return proposer.write_candidates(skill, summary, count, domain)
+            return proposer.write_candidates(
+                skill, summary, count, domain,
+                dossier=dossier, avoid_skills=prior_skills,
+            )
     with meter.stage("summary_and_candidate_writing", "proposer"):
         return proposer.propose(skill, records, count, domain)
 

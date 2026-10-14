@@ -31,9 +31,9 @@ epochs: 10
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
-# Runs go to results_v2/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/.
-# Folders under results/ were written by older code and are not resumed.
-output_dir: results_v2
+# The error-grounded proposer is a new protocol. Keep its runs separate from
+# results_v2, which used the generic summarizer and candidate prompts.
+output_dir: results_v3
 max_feedback_chars: 24000
 # map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
 # rolling: fold chunks into one memory in order (the original protocol).

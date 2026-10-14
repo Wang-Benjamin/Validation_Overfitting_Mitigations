@@ -56,6 +56,8 @@ class MapReduceTests(unittest.TestCase):
         summary = _summarize(recorder, records, chunk=150)
         self.assertEqual(sorted(call["chunk_number"] for call in recorder.summary_calls), list(range(1, chunk_count + 1)))
         self.assertTrue(all(call["previous_summary"] == "" for call in recorder.summary_calls))
+        self.assertTrue(all("current_skill" not in call for call in recorder.summary_calls))
+        self.assertTrue(all("current_skill" not in call for call in recorder.merge_calls))
         self.assertTrue(all(call["total_chunks"] == chunk_count for call in recorder.summary_calls))
         for number in range(1, chunk_count + 1):
             self.assertIn(f"S{number}", summary)

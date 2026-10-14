@@ -166,8 +166,26 @@ class RunStore:
         data = b"".join(_json_bytes(dict(step)) for step in steps)
         _save_immutable_bytes(stem.parent / f"{stem.name}_chunks.jsonl", data)
 
+    def save_training_evidence(self, epoch: int, text: str) -> Path:
+        """Record the training-only error dossier given to candidate writers."""
+
+        path = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_error_evidence.jsonl"
+        return _save_immutable_bytes(path, (text + "\n").encode("utf-8"))
+
     def _candidate_dir(self, epoch: int) -> Path:
         return self.run_dir / "skills" / "candidates" / f"epoch_{self._index(epoch, 'epoch', 1):03d}"
+
+    def prior_candidate_skills(self, epoch: int) -> list[str]:
+        """Text of earlier proposals, without their validation or test scores."""
+
+        self._index(epoch, "epoch", 1)
+        root = self.run_dir / "skills" / "candidates"
+        paths = sorted(root.glob("epoch_*/candidate_*.md"))
+        return [
+            path.read_text(encoding="utf-8")
+            for path in paths
+            if int(path.parent.name.removeprefix("epoch_")) < epoch
+        ]
 
     def save_candidate(
         self,

@@ -82,6 +82,9 @@ def _summarize_feedback(
 ) -> str:
     """Fold every training record, chunk by chunk, into one rolling memory.
 
+    The incumbent skill is deliberately absent from summarizer prompts so the
+    memory is based on graded errors instead of paraphrasing that skill.
+
     A memory longer than ``max_summary_chars`` is sent back to be shortened
     up to ``_MAX_SUMMARY_COMPRESSIONS`` times before it is an error. With
     ``state_path``, the memory is saved after every chunk and a restart
@@ -101,7 +104,6 @@ def _summarize_feedback(
         result = call(
             summarizer,
             domain=domain,
-            current_skill=skill,
             previous_summary=memory,
             feedback_chunk=chunk,
             chunk_number=chunk_number,
@@ -158,7 +160,6 @@ def _compressed(
         result = call(
             summarizer,
             domain=domain,
-            current_skill=skill,
             previous_summary=memory,
             feedback_chunk=_SUMMARY_COMPRESSION_REQUEST.format(length=len(memory), limit=max_summary_chars),
             chunk_number=chunk_number,
@@ -246,7 +247,6 @@ def _summarize_map_reduce(
         result = call(
             summarizer,
             domain=domain,
-            current_skill=skill,
             previous_summary="",
             feedback_chunk=chunks[chunk_number - 1],
             chunk_number=chunk_number,
@@ -290,7 +290,6 @@ def _summarize_map_reduce(
             result = call(
                 merger,
                 domain=domain,
-                current_skill=skill,
                 partial_summaries=partial,
                 partial_count=len(members),
                 max_summary_chars=max_summary_chars,

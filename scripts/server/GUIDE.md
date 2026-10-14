@@ -82,7 +82,7 @@ bash scripts/server/05_backup.sh
 
 epochs: 10
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
-output_dir: results
+output_dir: results_v3     # error-grounded proposer; older results_v2 runs stay separate
 max_feedback_chars: 24000
 train_examples: 1000        # 1,000 training problems per epoch
 train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample every epoch)
@@ -90,15 +90,9 @@ train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample e
 
 **Notes:**
 - **Qwen runs with thinking disabled.** This is plain `Qwen/Qwen3-4B` with thinking turned off by the `configs/templates/qwen3_no_think.jinja` template. The group config originally named `Qwen3-4B-Thinking-2507`; results from the two are not comparable.
-- **Training-set sampling.** MATH ships 7,500 training problems. Deduplication leaves 7,498 (one problem also appears in the test set, one is repeated within training). Of these, 1,125 become the validation set and the remaining 6,373 are the training set. Each epoch draws 1,000 of those 6,373 at random, seeded by the seed and the epoch number, so the sample is reproducible. The validation set (1,125) and test set (the official 5,000) never change.
+- **Training-set sampling.** Each epoch draws 1,000 HARP training problems, seeded by the run seed and epoch number. Validation and test membership stay fixed for the run.
+- **Error-grounded proposer.** Each candidate sees a compact ledger of training failures plus sampled failed training examples. Exact repeats of previously evaluated skills and near copies that only delete or rephrase a few words are regenerated. The new protocol is identified in each run's `config.json` and writes to `results_v3`.
 - **These settings are recorded** in each run's `config.json` and `manifest.json` and cannot change mid-run. After changing `epochs`, `train_examples` or `max_feedback_chars`, use a new `output_dir`; otherwise the program stops with `Existing artifact differs`.
-
-**Results so far** (Qwen3-4B, MATH, seed 0, validation fraction 1.0, no skill):
-
-| Baseline | Accuracy |
-|---|---|
-| Validation (1,125 problems) | 64.5% |
-| Test (5,000 problems) | 63.9% |
 
 ---
 
@@ -127,11 +121,11 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 
 ```bash
 # Mean ± std over seeds per validation fraction, plus summary.csv, per dataset/method/model:
-#   results_v2/summary/<dataset>/<method>/<model>/aggregate.json
-validation-overfitting aggregate --runs-dir results_v2
+#   results_v3/summary/<dataset>/<method>/<model>/aggregate.json
+validation-overfitting aggregate --runs-dir results_v3
 
 # Evaluation noise of the empty skill (repeat 0 is the shared baseline) and, with
-# --placebo, the placebo selection control; results in results_v2/<dataset>/noise/<model>/seed_<seed>/
+# --placebo, the placebo selection control; results in results_v3/<dataset>/noise/<model>/seed_<seed>/
 validation-overfitting noise --config configs/experiment.yaml --dataset harp --model qwen --seed 0 --repeats 4 --placebo
 ```
 
@@ -149,7 +143,7 @@ validation-overfitting noise --config configs/experiment.yaml --dataset harp --m
 ---
 ## 5. Saving results and resuming
 
-Each run's results are in `results_v2/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results_v2/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
+Each new run's results are in `results_v3/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results_v3/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
 
 | File | Contents |
 |---|---|
@@ -158,14 +152,15 @@ Each run's results are in `results_v2/<dataset>/<method>/<model>/val_<fraction>/
 | `metrics/history.jsonl` | One record per epoch and per candidate skill |
 | `skills/accepted/` | The accepted skills (`skill_000.md` is the empty starting skill) |
 | `skills/candidates/epoch_NNN/` | Every candidate skill of an epoch and its validation score |
+| `train/epoch_NNN_error_evidence.jsonl` | Counts and sampled failed training examples shown to the candidate writer |
 | `train/`, `validation/`, `test/` | Every answer and whether it was correct, per epoch (and per candidate on validation) |
 | `plots/` | Figures, updated after each epoch |
 | `checkpoints/<stage>/` | Resumable state of an unfinished epoch (answers so far, summary state, candidates); deleted when the epoch completes |
 | `metrics/restarts.jsonl` | One line per stage that resumed from a checkpoint |
 
-The empty skill is scored once per model and seed, on the full validation and test splits, in `results_v2/<dataset>/<method>/<model>/baseline/seed_<seed>/`; every validation fraction reads its baseline from there.
+The empty skill is scored once per model and seed, on the full validation and test splits, in `results_v3/<dataset>/<method>/<model>/baseline/seed_<seed>/`; every validation fraction reads its baseline from there.
 
-`results_v2/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v2/summary/`.
+`results_v3/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v3/summary/`. The previous protocol's output remains in `results_v2/`.
 
 **Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running `00_resume.sh` (or the same `03_run.sh` command) again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
 
