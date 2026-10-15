@@ -29,6 +29,7 @@ from .error_tagging import (
     ErrorTypes, _head, _tail, render_error_table, tag_errors, tagging_predictor,
 )
 from .proposal_state import ProposalState
+from .section_lint import lint_section, retry_note as lint_retry_note
 
 PROTOCOL = "v3"
 SKILL_TITLE = "# Problem-solving skill"
@@ -216,6 +217,11 @@ def write_sections(
         slot.setdefault("target_approach", APPROACHES[approach])
     headings = {name: f"## {error_types.get(name).title}" for name, _ in targets}
     examples = {name: target_examples(records, tags, name) for name, _ in targets}
+    # Training text the writer saw; a section must not copy it.
+    shown_text = {
+        name: [text for example in rows for text in (example["problem"], example["reference_solution_start"])]
+        for name, rows in examples.items()
+    }
 
     def section_budget(heading: str) -> int:
         rest = splice_section(skill, heading, "")
@@ -253,13 +259,15 @@ def write_sections(
             name, diagnostic = slot["target_error_type"], slot.get("diagnostic")
             body, problem = clean_section_body(slot["candidate"], headings[name])
             document = splice_section(skill, headings[name], body) if body else ""
-            reason, note = "", ""
+            reason, note, issues = "", "", []
             if diagnostic is not None and diagnostic.get("finish_reason") == "length":
                 reason, note = "truncated", TRUNCATED_NOTE
             elif problem == "empty":
                 reason, note = "empty", EMPTY_NOTE
             elif problem == "structure":
                 reason, note = "structure", STRUCTURE_NOTE
+            elif issues := lint_section(body, shown_text[name]):
+                reason, note = "lint", lint_retry_note(issues)
             elif len(document) > limit:
                 reason = "too_long"
                 note = TOO_LONG_NOTE.format(length=len(body), limit=section_budget(headings[name]))
@@ -272,10 +280,14 @@ def write_sections(
                 slot.update(status="ready", candidate=document, section=body, skill_chars=len(document))
                 seen.add(_canonical(document))
                 continue
-            slot["rejections"].append({"attempt": slot["attempt"], "reason": reason, "section_chars": len(body)})
+            rejection = {"attempt": slot["attempt"], "reason": reason, "section_chars": len(body)}
+            if issues:
+                rejection["issues"] = issues
+            slot["rejections"].append(rejection)
             retry = slot["attempt"] <= max_retries
             progress(
-                f"candidate {index + 1} ({name}): rejected attempt {slot['attempt']} ({reason}); "
+                f"candidate {index + 1} ({name}): rejected attempt {slot['attempt']} "
+                f"({reason}{': ' + ', '.join(issues) if issues else ''}); "
                 + ("retrying" if retry else "retry limit reached; skipping this slot")
             )
             if retry:
