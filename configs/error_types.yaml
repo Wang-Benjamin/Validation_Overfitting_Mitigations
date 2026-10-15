@@ -1,0 +1,35 @@
+# Fixed error types for proposer_protocol v3. Every wrong training answer is
+# tagged with exactly one type; candidate k targets the k-th most frequent
+# targetable type and edits only that type's section of the skill (titled
+# `title`). Changing this list changes the protocol: use a new output_dir.
+error_types:
+  - name: arithmetic_slip
+    description: The method is right but a calculation, sign or algebra step is wrong.
+    title: Arithmetic and algebra slips
+  - name: misread_question
+    description: The answer solves a different question, uses a wrong condition, or answers for the wrong quantity.
+    title: Reading the question
+  - name: wrong_method
+    description: The chosen approach cannot reach the answer, or a key idea or theorem is missing or misapplied.
+    title: Choosing a method
+  - name: missed_cases
+    description: Some cases, solutions, constraints or boundary values are missing or not checked.
+    title: Covering all cases
+  - name: counting_over_or_under
+    description: A count is too large or too small, for example double counting, order mistakes or missed arrangements.
+    title: Counting without over- or undercounting
+  - name: geometry_setup
+    description: The figure, coordinates, lengths or angle relations are set up incorrectly.
+    title: Setting up geometry
+  - name: answer_form_or_unboxed
+    description: The mathematics is essentially right, but the final answer is missing from \boxed{}, in the wrong form, or the wrong choice letter is boxed.
+    title: Stating the final answer
+  - name: truncated
+    description: The answer stops before reaching a final answer, for example because it runs too long.
+    title: Finishing within the length limit
+  - name: other
+    description: None of the types above fits.
+    targetable: false
+  - name: problem_defect
+    description: The problem text itself lacks information the solution needs, such as a figure, table or list of options.
+    targetable: false

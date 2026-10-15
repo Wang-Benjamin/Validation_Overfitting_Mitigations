@@ -2,7 +2,8 @@
 
 A stage folder ``checkpoints/<stage>/`` holds one answer log per evaluation
 pass (``<pass>.answers.jsonl``), the proposer's summary state
-(``summary.json``), per-slot proposal progress (``proposal.json``), and the final
+(``summary.json``), the v3 error tags (``error_tags.jsonl``), per-slot proposal
+progress (``proposal.json``), and the final
 candidate texts (``candidates.json``), saved before any candidate is scored.
 Every attempt at the stage shares the folder; it is deleted only after the
 stage's history event is written.
@@ -27,6 +28,10 @@ class StageCheckpoint:
     @property
     def summary_state(self) -> Path:
         return self.directory / "summary.json"
+
+    @property
+    def error_tags(self) -> Path:
+        return self.directory / "error_tags.jsonl"
 
     @property
     def proposal_state(self) -> Path:

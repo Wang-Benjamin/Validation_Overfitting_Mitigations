@@ -172,6 +172,16 @@ class RunStore:
         path = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_error_evidence.jsonl"
         return _save_immutable_bytes(path, (text + "\n").encode("utf-8"))
 
+    def save_error_table(
+        self, epoch: int, table: Mapping[str, Any], tags: Mapping[str, Mapping[str, Any]]
+    ) -> Path:
+        """Save the v3 error table and the per-answer tags it was counted from."""
+
+        stem = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_error"
+        data = b"".join(_json_bytes(dict(tag)) for tag in tags.values())
+        _save_immutable_bytes(stem.parent / f"{stem.name}_tags.jsonl", data)
+        return _save_immutable_json(stem.parent / f"{stem.name}_table.json", table)
+
     def save_proposal_report(self, epoch: int, checkpoint_path: Path) -> Path:
         """Retain candidate-slot outcomes after the transient checkpoint is removed."""
         path = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_proposals.json"
