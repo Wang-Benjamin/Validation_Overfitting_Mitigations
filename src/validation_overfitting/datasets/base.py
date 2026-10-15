@@ -13,13 +13,27 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Example:
-    """A single prompt and private grading data; only ``task`` goes to the solver."""
+    """A single prompt and private grading data; only ``task`` goes to the solver.
+
+    ``private_metadata`` holds data for the proposer only, such as HARP
+    reference solutions. Loaders keep it on training examples and empty it on
+    validation and test examples. It is excluded from equality and from the
+    split hashes, so adding it does not change existing run manifests.
+    """
 
     id: str
     domain: str
     task: str
     grading_payload: Mapping[str, Any]
     category: str | None = None
+    private_metadata: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+
+def reference_solution(example: Example) -> str:
+    """The first reference solution of a training example, or an empty string."""
+
+    solutions = example.private_metadata.get("reference_solutions") or ()
+    return str(solutions[0]) if solutions else ""
 
 
 @dataclass(frozen=True)

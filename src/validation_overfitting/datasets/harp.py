@@ -18,6 +18,7 @@ validation are re-split from the remainder per run seed.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 import json
 import re
 from typing import Any, Mapping, Sequence
@@ -60,6 +61,21 @@ def _harp_uid(row: Mapping[str, Any]) -> str:
     return f"{row['year']}/{row['contest']}/{row['number']}"
 
 
+def _reference_solutions(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """Nonempty ``solution_<n>`` texts in numeric order."""
+
+    numbered = []
+    for key, value in row.items():
+        match = re.fullmatch(r"solution_(\d+)", str(key))
+        if match and isinstance(value, str) and value.strip():
+            numbered.append((int(match.group(1)), value.strip()))
+    return tuple(text for _, text in sorted(numbered))
+
+
+def _without_private_metadata(examples: Sequence[Example]) -> tuple[Example, ...]:
+    return tuple(replace(example, private_metadata={}) for example in examples)
+
+
 def _harp_example(row: Mapping[str, Any]) -> Example | None:
     """Build one example, or return None for a proof-only problem without an answer."""
 
@@ -88,6 +104,8 @@ def _harp_example(row: Mapping[str, Any]) -> Example | None:
         task=task,
         grading_payload=payload,
         category=f"level_{row['level']}/{row['subject']}",
+        # Proposer-only; removed from validation and test examples after the split.
+        private_metadata={"reference_solutions": _reference_solutions(row)},
     )
 
 
@@ -231,6 +249,8 @@ class HarpDataset:
         train, validation, test = _stratified_fixed_test_70_15_15(
             examples, split_seed=split_seed, seed=seed
         )
+        # Reference solutions may reach the proposer only for training problems.
+        validation, test = _without_private_metadata(validation), _without_private_metadata(test)
         return DatasetBundle(
             name=self.name,
             train=train,
