@@ -8,7 +8,7 @@ import threading
 import unittest
 
 from validation_overfitting.optimization.feedback import _summarize_feedback
-from validation_overfitting.optimization.prompts import _DUPLICATE_RETRY_NOTE
+from validation_overfitting.optimization.prompts import _DUPLICATE_RETRY_NOTE, _EMPTY_RETRY_NOTE
 from validation_overfitting.optimization.proposer import _write_candidates
 
 
@@ -71,6 +71,32 @@ class SummarizeFeedbackTests(unittest.TestCase):
 
 
 class WriteCandidatesTests(unittest.TestCase):
+    def test_missing_skill_document_is_retried_with_a_specific_note(self):
+        calls = []
+
+        def generator(**kwargs):
+            calls.append(kwargs)
+            if kwargs["candidate_number"] == 2 and kwargs["candidate_attempt"] == 1:
+                return {"skill_document": ""}
+            return {"skill_document": f"candidate {kwargs['candidate_number']} " + "x" * 40}
+
+        candidates = _write_candidates(
+            "", "memory", 2, "harp", candidate_generator=generator, call=_call,
+            max_duplicate_retries=1, min_candidate_chars=30,
+        )
+        self.assertEqual(len(candidates), 2)
+        self.assertEqual(len(calls), 3)
+        retry = next(call for call in calls if call["candidate_attempt"] == 2)
+        self.assertEqual(retry["candidate_number"], 2)
+        self.assertEqual(retry["previous_candidates"], _EMPTY_RETRY_NOTE)
+
+    def test_persistent_missing_skill_document_reports_candidate_and_attempts(self):
+        with self.assertRaisesRegex(ValueError, "candidate 1: model response has no nonempty 'skill_document' field after 2 attempts"):
+            _write_candidates(
+                "", "memory", 1, "harp", candidate_generator=lambda **kwargs: {},
+                call=_call, max_duplicate_retries=1,
+            )
+
     def test_short_candidates_are_rejected_logged_and_regenerated(self):
         calls = []
 

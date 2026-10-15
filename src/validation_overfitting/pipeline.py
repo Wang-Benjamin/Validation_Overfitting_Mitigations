@@ -20,12 +20,17 @@ from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.store import RunStore, save_dataset_info
 from .results.tables import write_summary_csv
 from .utils.hashing import _safe_token
+from .utils.progress import progress
 
 
 # The default selection method: accept the best candidate only if it is
 # strictly better on the fixed validation subset. Runs with another acceptance
 # rule go to that rule's method folder (see optimization/acceptance.py).
 METHOD = "greedy"
+
+# Qwen3-4B candidate documents can run past the solver's 4,096-token output
+# budget. Leave other configured model endpoints at their requested limit.
+PROPOSER_TOKEN_FLOORS = {"qwen": 8192}
 
 
 def run_directory(
@@ -127,6 +132,13 @@ def run_configured(
             )
             save_dataset_info(output_root, bundle)
             for model in models:
+                proposer_max_tokens = max(
+                    model.max_tokens, PROPOSER_TOKEN_FLOORS.get(model.name, model.max_tokens)
+                )
+                progress(
+                    f"{model.name}: LM output limits: solver={model.max_tokens}, "
+                    f"proposer={proposer_max_tokens} tokens"
+                )
                 solver_lm = make_dspy_lm(
                     model.model,
                     model.resolved_api_base(),
@@ -140,7 +152,7 @@ def run_configured(
                     model.resolved_api_base(),
                     model.resolved_api_key(),
                     temperature=model.proposer_temperature,
-                    max_tokens=model.max_tokens,
+                    max_tokens=proposer_max_tokens,
                     num_retries=model.api_retries,
                 )
                 solver = Solver(lm=solver_lm)

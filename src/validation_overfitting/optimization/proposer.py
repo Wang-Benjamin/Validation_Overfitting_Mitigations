@@ -23,6 +23,7 @@ from .evidence import TrainingErrorDossier, training_error_dossier
 from .feedback import _summarize_feedback, _summarize_map_reduce
 from .prompts import (
     _DUPLICATE_RETRY_NOTE,
+    _EMPTY_RETRY_NOTE,
     _SHORT_RETRY_NOTE,
     _UNFOCUSED_RETRY_NOTE,
     _MERGE_INSTRUCTIONS,
@@ -121,7 +122,14 @@ def _write_candidates(
             candidate_attempt=attempts[index],
             previous_candidates=retry_notes[index],
         )
-        return _read_output(result, "skill_document")
+        try:
+            return _read_output(result, "skill_document")
+        except ValueError:
+            progress(
+                f"candidate {index + 1}: attempt {attempts[index]} returned no "
+                "nonempty skill_document"
+            )
+            return ""
 
     pending = list(range(count))
     while pending:
@@ -131,7 +139,10 @@ def _write_candidates(
         seen = {_canonical_skill(text) for text in previous_skills}
         repeated = []
         for index, candidate in enumerate(candidates):
-            if len(candidate) < min_candidate_chars:
+            if not candidate:
+                repeated.append(index)
+                retry_notes[index] = _EMPTY_RETRY_NOTE
+            elif len(candidate) < min_candidate_chars:
                 repeated.append(index)
                 retry_notes[index] = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
                 progress(
@@ -156,6 +167,11 @@ def _write_candidates(
                 previous_skills.append(candidate)
         for index in repeated:
             if attempts[index] > max_duplicate_retries:
+                if not candidates[index]:
+                    raise ValueError(
+                        f"candidate {index + 1}: model response has no nonempty 'skill_document' field "
+                        f"after {max_duplicate_retries + 1} attempts"
+                    )
                 raise ValueError(
                     f"model did not produce a distinct skill candidate {index + 1} of at least "
                     f"{min_candidate_chars} characters after {max_duplicate_retries + 1} attempts"

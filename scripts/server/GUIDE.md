@@ -201,7 +201,7 @@ Example: `VO_NUM_THREADS=32 bash scripts/server/03_run.sh harp 0 1.0`
 ## 7. Reading the logs
 
 - **`Average Metric: N / N (100.0%)` in the run log (`logs/run_*.log`) is not the accuracy.** The DSPy step only collects answers; grading happens afterwards on the main thread, because math-verify only works there. For real accuracy, use `04_status.sh` or `baseline.json`.
-- **`LM response was truncated`** means an answer exceeded 4,096 tokens and was cut off; it is usually graded wrong. An occasional one is normal. If it exceeds 1–2% of answers, consider raising `max_tokens`.
+- **`LM response was truncated`** means a response hit its output-token limit. Solvers use the configured limit (4,096 by default); the Qwen proposer uses at least 8,192. A truncated solver answer is usually graded wrong. If solver truncations exceed 1–2% of answers, consider raising the configured `max_tokens` for a new run.
 - **The vLLM log scrolls constantly.** It prints one `POST /v1/chat/completions ... 200 OK` line per problem and a throughput line every 10 seconds. That is normal.
 
 ---
@@ -223,6 +223,7 @@ Example: `VO_NUM_THREADS=32 bash scripts/server/03_run.sh harp 0 1.0`
 | `Math-Verify 'parse' function doesn't support threaded environment` | math-verify's timeout only works on the main thread | Fixed: in `dspy_evaluation.py`, worker threads only collect answers and grading runs on the main thread |
 | `task text appears in both train and validation` | The MATH training set contains duplicate problems | Fixed: `data.py` deduplicates before splitting |
 | `Existing artifact differs` | Resuming an old run with changed settings | Use a new `output_dir` |
+| `model response has no nonempty 'skill_document' field` | A candidate response was empty or truncated before DSPy parsed its output field | The proposer retries twice. If all attempts fail, inspect `logs/run_*.log` for truncation warnings; the saved training answers and summary checkpoint remain reusable. |
 | A `Terminated` message appears long after the fact | bash reports a stopped background job only when it next shows a prompt | Check the real state with `04_status.sh` or `ps` |
 
 ---

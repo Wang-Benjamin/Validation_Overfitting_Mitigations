@@ -57,6 +57,12 @@ _SHORT_RETRY_NOTE = (
     "{minimum} characters.]"
 )
 
+_EMPTY_RETRY_NOTE = (
+    "[Your previous response had no nonempty skill_document field. Return a "
+    "complete replacement skill document in the required skill_document field. "
+    "Begin the document immediately and include the Error-driven correction section.]"
+)
+
 _UNFOCUSED_RETRY_NOTE = (
     "[The previous skill had no Error-driven correction section with a "
     "recognizable WHEN/IF trigger and a concrete CHECK/VERIFY step. Rewrite "
@@ -78,6 +84,7 @@ _PROPOSAL_INSTRUCTIONS = (
     "Do not reproduce task text, reference answers, record IDs, or a broad "
     "survey of the domain. If the dossier has no errors, label the new rule "
     "as an unverified hypothesis. Return only the complete skill document."
+    " Keep the full document under 1,200 words and finish after its last rule."
 )
 
 
