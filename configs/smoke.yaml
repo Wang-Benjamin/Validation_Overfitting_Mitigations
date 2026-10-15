@@ -1,5 +1,6 @@
-# Quick end-to-end check: HARP, the same models as experiment.yaml, one epoch
-# on 20 training problems. Run only the 0.25 validation subset, e.g.
+# Quick end-to-end check of proposer protocol v3: HARP, the same models as
+# experiment.yaml, three epochs on 200 training problems each. Run only the
+# 0.25 validation subset, e.g.
 #   validation-overfitting run --config configs/smoke.yaml --model qwen --validation-fraction 0.25
 # (validation_fractions must include 1.0; the filter picks 0.25.)
 models:
@@ -26,15 +27,15 @@ datasets:
     stratify_by: [level, subject]
     split_seed: 0
 
-epochs: 1
+epochs: 3
 seeds: [0]
 validation_fractions: [0.25, 1.0]
 candidate_count: 4
-output_dir: runs_smoke
+proposer_protocol: v3
+output_dir: runs_smoke_v3
 max_feedback_chars: 24000
-# map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
-# rolling: fold chunks into one memory in order (the original protocol).
-summary_mode: map_reduce
+summary_mode: error_tagging
+error_types: configs/error_types.yaml
 # Which candidate replaces the skill: greedy (strictly better on validation) or
 # threshold with min_gain (e.g. 0.01). The rule names the <method> results folder
 # (greedy, threshold_0p01, ...).
@@ -47,5 +48,5 @@ candidate_test_examples: 300
 proposer:
   # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
   min_candidate_chars: 200
-train_examples: 20
+train_examples: 200
 train_sampling: per_epoch

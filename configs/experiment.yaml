@@ -31,13 +31,16 @@ epochs: 10
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
-# The error-grounded proposer is a new protocol. Keep its runs separate from
-# results_v2, which used the generic summarizer and candidate prompts.
-output_dir: results_v3
+# Proposer protocol v3 (per-error tagging, one targeted section per candidate).
+# results_v3 holds the error_grounded_v1 runs and results_v2 the generic
+# summarizer runs; neither is resumed by this setting.
+proposer_protocol: v3
+output_dir: results_v4
 max_feedback_chars: 24000
-# map_reduce: summarize feedback chunks concurrently (VO_NUM_THREADS) and merge;
-# rolling: fold chunks into one memory in order (the original protocol).
-summary_mode: map_reduce
+# error_tagging: tag every wrong training answer (required by proposer_protocol v3).
+# error_grounded_v1 uses map_reduce or rolling.
+summary_mode: error_tagging
+error_types: configs/error_types.yaml
 # Which candidate replaces the skill: greedy (strictly better on validation) or
 # threshold with min_gain (e.g. 0.01). The rule names the <method> results folder
 # (greedy, threshold_0p01, ...).
