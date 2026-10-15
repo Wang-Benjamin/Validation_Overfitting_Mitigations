@@ -96,6 +96,27 @@ class ProposerTests(unittest.TestCase):
         self.assertIn("50 characters, over the limit of 20", summary_calls[1]["feedback_chunk"])
         self.assertEqual(summary_calls[1]["previous_summary"], "x" * 50)
 
+    def test_default_budget_accepts_full_length_model_summary(self) -> None:
+        calls: list[dict] = []
+        summary = ("Error mode with supporting training examples. " * 360).strip()
+
+        def summarize(**kwargs: object) -> dict[str, str]:
+            calls.append(kwargs)
+            return {"updated_summary": summary}
+
+        proposer = SkillProposer(
+            summary_predictor=summarize,
+            proposal_predictor=lambda **kw: {"skill_document": "skill"},
+            threads=1,
+        )
+        result = proposer.summarize(
+            "", [{"task": "t", "answer": "a", "correct": False, "details": {}}], "harp"
+        )
+        self.assertGreater(len(summary), 12_000)
+        self.assertLess(len(summary), 24_000)
+        self.assertEqual(result, summary)
+        self.assertEqual(len(calls), 1)
+
     def test_summary_that_stays_too_long_is_an_error(self) -> None:
         calls: list[dict] = []
 
@@ -109,8 +130,9 @@ class ProposerTests(unittest.TestCase):
             proposal_predictor=lambda **kw: {"skill_document": "skill"},
             max_summary_chars=20,
         )
-        with self.assertRaisesRegex(ValueError, "exceeded max_summary_chars after 2 compression attempts"):
+        with self.assertRaisesRegex(ValueError, "exceeded max_summary_chars after 2 compression attempts") as error:
             proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 1, "math")
+        self.assertIn("length=50, limit=20", str(error.exception))
         self.assertEqual(len(calls), 3)
 
     def test_rejects_explicit_validation_record(self) -> None:

@@ -156,7 +156,10 @@ def _compressed(
     for _ in range(_MAX_SUMMARY_COMPRESSIONS):
         if len(memory) <= max_summary_chars:
             break
-        progress(f"{label}: memory over {max_summary_chars} characters, asking for a shorter version")
+        progress(
+            f"{label}: memory {len(memory)} characters exceeds {max_summary_chars}; "
+            "asking for a shorter version"
+        )
         result = call(
             summarizer,
             domain=domain,
@@ -170,7 +173,8 @@ def _compressed(
     if len(memory) > max_summary_chars:
         raise ValueError(
             "training feedback summary exceeded max_summary_chars after "
-            f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts; increase the "
+            f"{_MAX_SUMMARY_COMPRESSIONS} compression attempts "
+            f"(length={len(memory)}, limit={max_summary_chars}); increase the "
             "limit or shorten the summarizer response"
         )
     return memory

@@ -279,7 +279,7 @@ class SkillProposer:
         threads: int | None = None,
         max_feedback_chars: int = 24_000,
         max_chunk_chars: int | None = None,
-        max_summary_chars: int = 12_000,
+        max_summary_chars: int = 24_000,
         max_duplicate_retries: int = 2,
         min_candidate_chars: int = 0,
     ):
