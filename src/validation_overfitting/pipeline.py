@@ -15,7 +15,9 @@ from .measurement.noise import measure_noise
 from .measurement.placebo import load_placebo_skills, measure_placebo
 from .optimization.baseline import ensure_shared_baseline
 from .optimization.loop import RunSpec, run_experiment
-from .optimization.proposer import PROPOSER_PROTOCOL, SkillProposer
+from .optimization.error_tagging import load_error_types
+from .optimization.proposer import SkillProposer
+from .optimization.targeted import PROTOCOL as TARGETED_PROTOCOL, TargetedProposer
 from .results.plots import generate_comparison_plots, generate_run_plots
 from .results.store import RunStore, save_dataset_info
 from .results.tables import write_summary_csv
@@ -118,6 +120,8 @@ def run_configured(
         model.resolved_api_base()
 
     output_root = Path(config.output_dir)
+    # Loaded before any model call, so a bad error-type file fails fast.
+    error_types = load_error_types(config.error_types) if config.proposer_protocol == TARGETED_PROTOCOL else None
     rule = config.acceptance.to_rule()
     method = rule.method
     results: list[dict[str, Any]] = []
@@ -156,14 +160,19 @@ def run_configured(
                     num_retries=model.api_retries,
                 )
                 solver = Solver(lm=solver_lm)
-                if config.proposer_protocol != PROPOSER_PROTOCOL:
-                    raise NotImplementedError(f"proposer_protocol {config.proposer_protocol!r} is not implemented yet")
-                proposer = SkillProposer(
-                    lm=proposer_lm,
-                    max_feedback_chars=config.max_feedback_chars,
-                    summary_mode=config.summary_mode,
-                    min_candidate_chars=config.proposer.min_candidate_chars,
-                )
+                if config.proposer_protocol == TARGETED_PROTOCOL:
+                    proposer = TargetedProposer(
+                        lm=proposer_lm,
+                        error_types=error_types,
+                        min_candidate_chars=config.proposer.min_candidate_chars,
+                    )
+                else:
+                    proposer = SkillProposer(
+                        lm=proposer_lm,
+                        max_feedback_chars=config.max_feedback_chars,
+                        summary_mode=config.summary_mode,
+                        min_candidate_chars=config.proposer.min_candidate_chars,
+                    )
                 shared_baseline = ensure_shared_baseline(
                     baseline_directory(output_root, model.name, dataset_config.name, seed, method),
                     bundle, solver=solver, model=model.name, seed=seed,
@@ -187,6 +196,9 @@ def run_configured(
                         "acceptance": config.acceptance.__dict__,
                         "candidate_test_examples": config.candidate_test_examples,
                     }
+                    if error_types is not None:
+                        # The fixed list is part of the v3 protocol.
+                        run_config["error_types"] = error_types.public_list()
                     if config.train_examples is not None:
                         # Only added when set, so existing full-split runs keep resuming.
                         run_config["train_examples"] = config.train_examples

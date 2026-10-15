@@ -141,6 +141,8 @@ class ExperimentConfig:
     # error_tagging tags every wrong training answer (proposer_protocol v3 only).
     summary_mode: str = "map_reduce"
     proposer_protocol: str = "error_grounded_v1"
+    # The fixed error-type list of proposer_protocol v3 (relative to the working directory).
+    error_types: str = "configs/error_types.yaml"
     proposer: ProposerConfig = ProposerConfig()
     acceptance: AcceptanceConfig = AcceptanceConfig()
     # Every candidate is also scored on this many test questions (fixed by

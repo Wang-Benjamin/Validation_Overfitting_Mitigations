@@ -11,9 +11,9 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import time
-from typing import Any, Callable, Iterator, Protocol
+from typing import Any, Callable, Iterator, Protocol, Sequence
 
-from ..datasets.base import DatasetBundle
+from ..datasets.base import DatasetBundle, Example
 from ..datasets.splits import _ids_hash, candidate_test_subset, training_subset, validation_subset
 from ..evaluation.evaluate import evaluate_pass
 from ..llm.client import lm_tokens, token_delta
@@ -23,6 +23,7 @@ from ..results.store import RunStore
 from ..utils.progress import progress
 from .acceptance import GREEDY, AcceptanceRule
 from .baseline import SharedBaseline, ensure_shared_baseline
+from .error_tagging import build_error_table, render_error_table, training_feedback_records
 from .evidence import training_error_dossier
 from .feedback import summary_steps
 from .proposer import _candidate_texts
@@ -185,6 +186,44 @@ def _propose(
             return candidates
     with meter.stage("summary_and_candidate_writing", "proposer"):
         return proposer.propose(skill, records, count, domain)
+
+
+def _propose_targeted(
+    proposer: Any,
+    skill: str,
+    examples: Sequence[Example],
+    records: list[dict[str, Any]],
+    count: int,
+    domain: str,
+    checkpoint: StageCheckpoint,
+    store: RunStore,
+    epoch: int,
+    meter: _StageMeter,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Proposer protocol v3: tag wrong training answers, save the error table, write targeted candidates.
+
+    ``examples`` are the epoch's training examples; the join refuses any other record.
+    """
+
+    feedback = training_feedback_records(examples, records)
+    with meter.stage("error_tagging", "proposer"):
+        tags = proposer.tag_errors(feedback, state_path=checkpoint.error_tags)
+    table = build_error_table(feedback, tags, proposer.error_types)
+    store.save_error_table(epoch, table, tags)
+    store.save_summary(epoch, render_error_table(table), [])
+    prior_skills = store.prior_candidate_skills(epoch)
+    progress(
+        f"epoch {epoch}: {table['incorrect']} wrong training answers tagged; writing candidates for the "
+        f"most frequent error types, avoiding {len(prior_skills)} prior skill texts"
+    )
+    with meter.stage("candidate_writing", "proposer"):
+        candidates, metadata = proposer.write_candidates(
+            skill, table, feedback, tags, count, domain,
+            avoid_skills=prior_skills, state_path=checkpoint.proposal_state,
+        )
+    if checkpoint.proposal_state.exists():
+        store.save_proposal_report(epoch, checkpoint.proposal_state)
+    return candidates, metadata
 
 
 def run_experiment(
@@ -359,21 +398,30 @@ def run_experiment(
             )
         store.save_predictions("train", epoch, train_records)
         candidates = checkpoint.load_candidates()
+        candidate_metadata = checkpoint.load_candidate_metadata()
         if candidates is None:
-            progress(
-                f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
-                f"then writing {spec.candidate_count} candidate skills"
-            )
-            candidates = _candidate_texts(
-                _propose(
+            if getattr(proposer, "protocol", None) == "v3":
+                progress(
+                    f"epoch {epoch}: training accuracy {train_accuracy:.2%}; tagging wrong answers, "
+                    f"then writing up to {spec.candidate_count} targeted candidate skills"
+                )
+                proposed, candidate_metadata = _propose_targeted(
+                    proposer, current_skill, epoch_train, train_records, spec.candidate_count, bundle.name,
+                    checkpoint, store, epoch, meter,
+                )
+            else:
+                progress(
+                    f"epoch {epoch}: training accuracy {train_accuracy:.2%}; summarizing feedback, "
+                    f"then writing {spec.candidate_count} candidate skills"
+                )
+                proposed = _propose(
                     proposer, current_skill, train_records, spec.candidate_count, bundle.name,
                     checkpoint, store, epoch, meter,
-                ),
-                spec.candidate_count,
-            )
+                )
+            candidates = _candidate_texts(proposed, spec.candidate_count)
             # Saved before scoring: the proposer samples, so regenerating after
             # a restart would give different candidates.
-            checkpoint.save_candidates(candidates)
+            checkpoint.save_candidates(candidates, candidate_metadata)
         else:
             candidates = _candidate_texts(candidates, spec.candidate_count)
             progress(f"epoch {epoch}: reusing the {len(candidates)} saved candidate skills")
@@ -400,6 +448,9 @@ def run_experiment(
             # epoch was interrupted.
             cumulative_val_evals += len(selected_val)
             metadata: dict[str, Any] = {"incumbent_skill_version": pre_skill_version}
+            if candidate_metadata is not None:
+                # v3: the error type (and approach) this candidate's section targets.
+                metadata.update(candidate_metadata[index])
             if test_subset:
                 # Recorded for analysis only; the acceptance rule never sees it.
                 with meter.stage("candidate_tests", "solver", repeated=True):

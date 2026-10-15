@@ -46,8 +46,21 @@ class StageCheckpoint:
             return None
         return list(json.loads(self.candidates_path.read_text(encoding="utf-8"))["candidates"])
 
-    def save_candidates(self, candidates: list[str]) -> None:
-        _save_immutable_json(self.candidates_path, {"candidates": list(candidates)})
+    def load_candidate_metadata(self) -> list[dict] | None:
+        """Per-candidate proposer metadata (v3 targets), or None when none was saved."""
+
+        if not self.candidates_path.exists():
+            return None
+        metadata = json.loads(self.candidates_path.read_text(encoding="utf-8")).get("metadata")
+        return None if metadata is None else [dict(item) for item in metadata]
+
+    def save_candidates(self, candidates: list[str], metadata: list[dict] | None = None) -> None:
+        payload: dict = {"candidates": list(candidates)}
+        if metadata is not None:
+            if len(metadata) != len(candidates):
+                raise ValueError("candidate metadata must have one entry per candidate")
+            payload["metadata"] = [dict(item) for item in metadata]
+        _save_immutable_json(self.candidates_path, payload)
 
     def files(self) -> list[str]:
         if not self.directory.is_dir():
