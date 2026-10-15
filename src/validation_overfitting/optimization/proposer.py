@@ -14,7 +14,10 @@ import re
 import time
 from typing import Any, Callable, Sequence
 
-from ..llm.client import _predictor, _read_output, _require_dspy
+from ..llm.client import (
+    _predictor, _read_output, _require_dspy,
+    clear_lm_response_diagnostic, lm_response_diagnostic,
+)
 from ..utils.parallel import parallel_map
 from ..utils.progress import progress
 from ..config import SUMMARY_MODES
@@ -89,6 +92,7 @@ def _write_candidates(
     dossier: TrainingErrorDossier | None = None,
     avoid_skills: Sequence[str] = (),
     require_error_rule: bool = False,
+    response_diagnostic: Callable[[], dict[str, Any] | None] | None = None,
 ) -> list[str]:
     """Write ``count`` distinct replacement skills from the training summary, concurrently.
 
@@ -102,10 +106,11 @@ def _write_candidates(
 
     started = time.monotonic()
     candidates: list[str] = [""] * count
+    diagnostics: list[dict[str, Any] | None] = [None] * count
     attempts = [1] * count
     retry_notes = [""] * count
 
-    def write(index: int) -> str:
+    def write(index: int) -> tuple[str, dict[str, Any] | None]:
         progress(f"writing candidate skill {index + 1}/{count} (attempt {attempts[index]})")
         result = call(
             candidate_generator,
@@ -122,19 +127,21 @@ def _write_candidates(
             candidate_attempt=attempts[index],
             previous_candidates=retry_notes[index],
         )
+        diagnostic = response_diagnostic() if response_diagnostic is not None else None
         try:
-            return _read_output(result, "skill_document")
+            return _read_output(result, "skill_document"), diagnostic
         except ValueError:
             progress(
                 f"candidate {index + 1}: attempt {attempts[index]} returned no "
-                "nonempty skill_document"
+                f"nonempty skill_document; {_format_response_diagnostic(diagnostic)}"
             )
-            return ""
+            return "", diagnostic
 
     pending = list(range(count))
     while pending:
-        for index, text in zip(pending, parallel_map(write, pending, threads)):
+        for index, (text, diagnostic) in zip(pending, parallel_map(write, pending, threads)):
             candidates[index] = text
+            diagnostics[index] = diagnostic
         previous_skills = [text for text in (skill, *avoid_skills) if text.strip()]
         seen = {_canonical_skill(text) for text in previous_skills}
         repeated = []
@@ -147,7 +154,8 @@ def _write_candidates(
                 retry_notes[index] = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
                 progress(
                     f"candidate {index + 1}: rejected attempt {attempts[index]}, {len(candidate)} characters "
-                    f"is under min_candidate_chars={min_candidate_chars}; retrying"
+                    f"is under min_candidate_chars={min_candidate_chars}; "
+                    f"parsed_skill={candidate[:80]!r}; {_format_response_diagnostic(diagnostics[index])}; retrying"
                 )
             elif require_error_rule and dossier is not None and dossier.focus_ids and not _has_error_rule(candidate):
                 repeated.append(index)
@@ -180,6 +188,18 @@ def _write_candidates(
         pending = repeated
     progress(f"candidate writing: {count} candidates in {time.monotonic() - started:.1f} s")
     return candidates
+
+
+def _format_response_diagnostic(diagnostic: dict[str, Any] | None) -> str:
+    if diagnostic is None:
+        return "raw_response=unavailable"
+    return (
+        f"finish_reason={diagnostic['finish_reason']!r}, "
+        f"completion_tokens={diagnostic['completion_tokens']!r}, "
+        f"raw_chars={diagnostic['content_chars']}, "
+        f"raw_head={diagnostic['content_head']!r}, "
+        f"raw_tail={diagnostic['content_tail']!r}"
+    )
 
 
 def _check_proposal_inputs(skill: str, records: list[dict], count: int, domain: str) -> None:
@@ -362,6 +382,8 @@ class SkillProposer:
         return self._merge_predictor
 
     def _call(self, predictor: Callable[..., Any], uses_dspy: bool, **kwargs: Any) -> Any:
+        if uses_dspy:
+            clear_lm_response_diagnostic(self.lm)
         context = _require_dspy().context(lm=self.lm) if uses_dspy and self.lm is not None else nullcontext()
         with context:
             return predictor(**kwargs)
@@ -429,6 +451,9 @@ class SkillProposer:
             ),
             avoid_skills=avoid_skills,
             require_error_rule=self._proposal_uses_dspy,
+            response_diagnostic=(
+                (lambda: lm_response_diagnostic(self.lm)) if self._proposal_uses_dspy else None
+            ),
         )
 
     def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:

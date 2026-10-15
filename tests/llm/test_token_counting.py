@@ -11,7 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from fakes import RIGHT, WRONG, _example
-from validation_overfitting.llm.client import TokenCounter, lm_tokens, make_dspy_lm, token_delta
+from validation_overfitting.llm.client import (
+    TokenCounter, lm_response_diagnostic, lm_tokens, make_dspy_lm, token_delta,
+)
 
 
 def _load_script():
@@ -46,13 +48,38 @@ class TokenCountingTests(unittest.TestCase):
                 self.model = model
 
             def forward(self, prompt=None, messages=None, **kwargs):
-                return SimpleNamespace(usage={"prompt_tokens": 7, "completion_tokens": 11})
+                return SimpleNamespace(
+                    usage={"prompt_tokens": 7, "completion_tokens": 11},
+                    choices=[SimpleNamespace(
+                        finish_reason="length",
+                        message=SimpleNamespace(content="x" * 500),
+                    )],
+                )
+
+            def update_history(self, entry):
+                pass
 
         with patch.dict(sys.modules, {"dspy": SimpleNamespace(LM=FakeLM)}):
             lm = make_dspy_lm("openai/Qwen/Qwen3-4B", "http://localhost:8000/v1", "local")
             lm.forward(messages=[{"role": "user", "content": "hi"}])
         self.assertIsInstance(lm, FakeLM)
         self.assertEqual(lm_tokens(SimpleNamespace(lm=lm)), {"calls": 1, "prompt_tokens": 7, "completion_tokens": 11})
+        diagnostic = lm_response_diagnostic(lm)
+        self.assertEqual(diagnostic["finish_reason"], "length")
+        self.assertEqual(diagnostic["completion_tokens"], 11)
+        self.assertEqual(diagnostic["content_chars"], 500)
+        self.assertEqual(diagnostic["content_head"], "x" * 160)
+        self.assertEqual(diagnostic["content_tail"], "x" * 160)
+        lm.update_history({
+            "response": SimpleNamespace(
+                choices=[SimpleNamespace(
+                    finish_reason="stop", message=SimpleNamespace(content="new response")
+                )]
+            ),
+            "usage": {"completion_tokens": 3},
+        })
+        self.assertEqual(lm_response_diagnostic(lm)["content_head"], "new response")
+        self.assertEqual(lm_response_diagnostic(lm)["completion_tokens"], 3)
         self.assertIsNone(lm_tokens(SimpleNamespace(lm=object())))
 
 

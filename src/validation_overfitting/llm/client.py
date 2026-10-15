@@ -83,6 +83,46 @@ class TokenCounter:
             return dict(self._totals)
 
 
+def _response_diagnostic(response: Any, usage: Any = None) -> dict[str, Any]:
+    """Keep a bounded view of one completion for failed proposal diagnostics."""
+
+    def field(value: Any, name: str) -> Any:
+        return value.get(name) if isinstance(value, Mapping) else getattr(value, name, None)
+
+    if isinstance(response, (list, tuple)):
+        response = response[0] if response else None
+    choices = field(response, "choices") or []
+    choice = choices[0] if choices else None
+    message = field(choice, "message") if choice is not None else field(response, "message")
+    content = field(message, "content") if message is not None else None
+    if content is None:
+        content = field(response, "text")
+    if not isinstance(content, str):
+        content = "" if content is None else str(content)
+    if usage is None:
+        usage = field(response, "usage")
+    return {
+        "finish_reason": field(choice, "finish_reason") if choice is not None else field(response, "finish_reason"),
+        "completion_tokens": field(usage, "completion_tokens") if usage is not None else None,
+        "content_chars": len(content),
+        "content_head": content[:160],
+        "content_tail": content[-160:] if len(content) > 160 else "",
+    }
+
+
+def lm_response_diagnostic(lm: Any) -> dict[str, Any] | None:
+    """Return the last raw completion on this thread, if this LM recorded one."""
+
+    thread_state = getattr(lm, "_response_thread_state", None)
+    return getattr(thread_state, "last_diagnostic", None)
+
+
+def clear_lm_response_diagnostic(lm: Any) -> None:
+    thread_state = getattr(lm, "_response_thread_state", None)
+    if thread_state is not None:
+        thread_state.last_diagnostic = None
+
+
 def token_delta(after: Mapping[str, int], before: Mapping[str, int]) -> dict[str, int]:
     return {key: int(after[key]) - int(before.get(key, 0)) for key in after}
 
@@ -106,11 +146,23 @@ def _counting_lm_class(dspy: Any) -> type:
             def __init__(self, *args: Any, **kwargs: Any) -> None:
                 super().__init__(*args, **kwargs)
                 self.token_counter = TokenCounter()
+                self._response_thread_state = threading.local()
 
             def forward(self, prompt: Any = None, messages: Any = None, **kwargs: Any) -> Any:
                 response = super().forward(prompt=prompt, messages=messages, **kwargs)
                 self.token_counter.add(getattr(response, "usage", None))
+                self._response_thread_state.last_diagnostic = _response_diagnostic(response)
                 return response
+
+            def update_history(self, entry: Any) -> None:
+                # DSPy 3.4 records managed predictor calls here without going
+                # through forward(). Keep the diagnostic on the calling thread
+                # so concurrent candidate completions cannot be mixed up.
+                if isinstance(entry, Mapping):
+                    self._response_thread_state.last_diagnostic = _response_diagnostic(
+                        entry.get("response"), entry.get("usage")
+                    )
+                super().update_history(entry)
 
         _COUNTING_LM[key] = CountingLM
     return _COUNTING_LM[key]

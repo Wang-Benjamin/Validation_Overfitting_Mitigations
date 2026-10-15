@@ -117,6 +117,24 @@ class WriteCandidatesTests(unittest.TestCase):
         self.assertIn("at least 30 characters", retry["previous_candidates"])
         self.assertIn("candidate 2: rejected attempt 1, 9 characters is under min_candidate_chars=30", stderr.getvalue())
 
+    def test_failed_candidate_logs_bounded_raw_completion(self):
+        diagnostic = {
+            "finish_reason": "length", "completion_tokens": 8192,
+            "content_chars": 40000, "content_head": "BEGIN", "content_tail": "END",
+        }
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with self.assertRaisesRegex(ValueError, "nonempty 'skill_document'"):
+                _write_candidates(
+                    "", "memory", 1, "harp", candidate_generator=lambda **kwargs: {},
+                    call=_call, max_duplicate_retries=0,
+                    response_diagnostic=lambda: diagnostic,
+                )
+        self.assertIn("finish_reason='length'", stderr.getvalue())
+        self.assertIn("completion_tokens=8192", stderr.getvalue())
+        self.assertIn("raw_head='BEGIN'", stderr.getvalue())
+        self.assertIn("raw_tail='END'", stderr.getvalue())
+
     def test_a_candidate_that_stays_short_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "of at least 30 characters after 2 attempts"):
             _write_candidates("", "memory", 1, "harp", candidate_generator=lambda **kwargs: {"skill_document": "short"},
