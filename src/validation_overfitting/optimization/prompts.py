@@ -58,9 +58,15 @@ _SHORT_RETRY_NOTE = (
 )
 
 _EMPTY_RETRY_NOTE = (
-    "[Your previous response had no nonempty skill_document field. Return a "
-    "complete replacement skill document in the required skill_document field. "
-    "Begin the document immediately and include the Error-driven correction section.]"
+    "[Your previous response did not contain a usable skill document. Write the "
+    "replacement Markdown document directly, starting with '# Reusable skill'. "
+    "Do not echo input fields or field markers. Include the Error-driven correction section.]"
+)
+
+_TRUNCATED_RETRY_NOTE = (
+    "[Your previous response reached the output token limit. Write a shorter "
+    "complete Markdown skill. Keep only useful incumbent procedures and one "
+    "focused Error-driven correction rule. Do not solve or copy the examples.]"
 )
 
 _UNFOCUSED_RETRY_NOTE = (

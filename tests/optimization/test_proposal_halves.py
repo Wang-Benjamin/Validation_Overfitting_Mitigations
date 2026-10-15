@@ -8,7 +8,9 @@ import threading
 import unittest
 
 from validation_overfitting.optimization.feedback import _summarize_feedback
-from validation_overfitting.optimization.prompts import _DUPLICATE_RETRY_NOTE, _EMPTY_RETRY_NOTE
+from validation_overfitting.optimization.prompts import (
+    _DUPLICATE_RETRY_NOTE, _EMPTY_RETRY_NOTE, _TRUNCATED_RETRY_NOTE,
+)
 from validation_overfitting.optimization.proposer import _write_candidates
 
 
@@ -134,6 +136,27 @@ class WriteCandidatesTests(unittest.TestCase):
         self.assertIn("completion_tokens=8192", stderr.getvalue())
         self.assertIn("raw_head='BEGIN'", stderr.getvalue())
         self.assertIn("raw_tail='END'", stderr.getvalue())
+
+    def test_truncated_candidate_is_retried_even_when_its_text_is_long_enough(self):
+        calls = []
+        diagnostics = iter([
+            {"finish_reason": "length", "completion_tokens": 8192,
+             "content_chars": 1000, "content_head": "unfinished skill", "content_tail": "unfinished rule"},
+            None,
+        ])
+
+        def generator(**kwargs):
+            calls.append(kwargs)
+            return {"skill_document": "A sufficiently long replacement skill document."}
+
+        candidates = _write_candidates(
+            "", "memory", 1, "harp", candidate_generator=generator, call=_call,
+            max_duplicate_retries=1, min_candidate_chars=30,
+            response_diagnostic=lambda: next(diagnostics),
+        )
+        self.assertEqual(candidates, ["A sufficiently long replacement skill document."])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1]["previous_candidates"], _TRUNCATED_RETRY_NOTE)
 
     def test_a_candidate_that_stays_short_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "of at least 30 characters after 2 attempts"):

@@ -230,6 +230,7 @@ class ProposerTests(unittest.TestCase):
 
         fake_dspy = SimpleNamespace(
             Module=FakeModule,
+            Adapter=type("FakeAdapter", (), {}),
             Predict=FakePredict,
             Signature=lambda fields, instructions: (fields, instructions),
             Prediction=lambda **kwargs: SimpleNamespace(**kwargs),

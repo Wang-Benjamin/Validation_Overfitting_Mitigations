@@ -202,6 +202,7 @@ Example: `VO_NUM_THREADS=32 bash scripts/server/03_run.sh harp 0 1.0`
 
 - **`Average Metric: N / N (100.0%)` in the run log (`logs/run_*.log`) is not the accuracy.** The DSPy step only collects answers; grading happens afterwards on the main thread, because math-verify only works there. For real accuracy, use `04_status.sh` or `baseline.json`.
 - **`LM response was truncated`** means a response hit its output-token limit. Solvers use the configured limit (4,096 by default); the Qwen proposer uses at least 8,192. A truncated solver answer is usually graded wrong. If solver truncations exceed 1–2% of answers, consider raising the configured `max_tokens` for a new run.
+- **`parsed_skill='harp'` with raw output containing input fields** means the model echoed DSPy's field scaffold instead of writing a skill. Candidate writing uses a custom DSPy adapter (`candidate writer format: markdown_chat_v1`) that sends one JSON context and reads Markdown directly. Responses containing DSPy field markers or a `length` finish reason are rejected. After updating the code and letting the failed process exit, `00_resume.sh` reuses saved training answers and summaries and retries candidate writing. The adapter change does not require a vLLM restart. Check the new candidate format line in the log to confirm the updated writer is running.
 - **The vLLM log scrolls constantly.** It prints one `POST /v1/chat/completions ... 200 OK` line per problem and a throughput line every 10 seconds. That is normal.
 
 ---

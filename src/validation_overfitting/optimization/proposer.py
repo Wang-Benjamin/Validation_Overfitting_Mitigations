@@ -22,12 +22,14 @@ from ..utils.parallel import parallel_map
 from ..utils.progress import progress
 from ..config import SUMMARY_MODES
 from ..evaluation.evaluate import _num_threads
+from .candidate_writer import _candidate_predictor
 from .evidence import TrainingErrorDossier, training_error_dossier
 from .feedback import _summarize_feedback, _summarize_map_reduce
 from .prompts import (
     _DUPLICATE_RETRY_NOTE,
     _EMPTY_RETRY_NOTE,
     _SHORT_RETRY_NOTE,
+    _TRUNCATED_RETRY_NOTE,
     _UNFOCUSED_RETRY_NOTE,
     _MERGE_INSTRUCTIONS,
     _PROPOSAL_INSTRUCTIONS,
@@ -128,6 +130,12 @@ def _write_candidates(
             previous_candidates=retry_notes[index],
         )
         diagnostic = response_diagnostic() if response_diagnostic is not None else None
+        if diagnostic is not None and diagnostic.get("finish_reason") == "length":
+            progress(
+                f"candidate {index + 1}: attempt {attempts[index]} was truncated; "
+                f"{_format_response_diagnostic(diagnostic)}"
+            )
+            return "", diagnostic
         try:
             return _read_output(result, "skill_document"), diagnostic
         except ValueError:
@@ -148,7 +156,11 @@ def _write_candidates(
         for index, candidate in enumerate(candidates):
             if not candidate:
                 repeated.append(index)
-                retry_notes[index] = _EMPTY_RETRY_NOTE
+                retry_notes[index] = (
+                    _TRUNCATED_RETRY_NOTE
+                    if diagnostics[index] is not None and diagnostics[index].get("finish_reason") == "length"
+                    else _EMPTY_RETRY_NOTE
+                )
             elif len(candidate) < min_candidate_chars:
                 repeated.append(index)
                 retry_notes[index] = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
@@ -270,9 +282,7 @@ def _skill_proposer_program(
             self.summarizer = dspy.Predict(
                 dspy.Signature(_SUMMARY_SIGNATURE, _SUMMARY_INSTRUCTIONS)
             )
-            self.candidate_generator = dspy.Predict(
-                dspy.Signature(_CANDIDATE_SIGNATURE, _PROPOSAL_INSTRUCTIONS)
-            )
+            self.candidate_generator = _candidate_predictor(_CANDIDATE_SIGNATURE, _PROPOSAL_INSTRUCTIONS)
             self.merger = dspy.Predict(dspy.Signature(_MERGE_SIGNATURE, _MERGE_INSTRUCTIONS))
 
         def forward(self, skill: str, records: list[dict], count: int, domain: str) -> Any:
@@ -366,7 +376,7 @@ class SkillProposer:
             self.proposal_predictor = (
                 proposal_predictor
                 if proposal_predictor is not None
-                else _predictor(
+                else _candidate_predictor(
                     _CANDIDATE_SIGNATURE,
                     _PROPOSAL_INSTRUCTIONS,
                 )
@@ -436,6 +446,8 @@ class SkillProposer:
         records: list[dict] | None = None, dossier: TrainingErrorDossier | None = None,
         avoid_skills: Sequence[str] = (),
     ) -> list[str]:
+        if self._proposal_uses_dspy:
+            progress("candidate writer format: markdown_chat_v1 (DSPy Predict with plain Markdown output)")
         return _write_candidates(
             skill,
             summary,
