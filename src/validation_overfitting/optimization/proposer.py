@@ -25,6 +25,7 @@ from ..evaluation.evaluate import _num_threads
 from .candidate_writer import _candidate_predictor
 from .evidence import TrainingErrorDossier, training_error_dossier
 from .feedback import _summarize_feedback, _summarize_map_reduce
+from .proposal_state import ProposalState
 from .prompts import (
     _DUPLICATE_RETRY_NOTE,
     _EMPTY_RETRY_NOTE,
@@ -95,99 +96,109 @@ def _write_candidates(
     avoid_skills: Sequence[str] = (),
     require_error_rule: bool = False,
     response_diagnostic: Callable[[], dict[str, Any] | None] | None = None,
+    allow_partial: bool = False,
+    state_path: Path | None = None,
 ) -> list[str]:
-    """Write ``count`` distinct replacement skills from the training summary, concurrently.
+    """Try ``count`` independent slots; retain valid skills when others exhaust retries.
 
-    Every candidate is written on its own thread, so a first attempt sees no
-    earlier candidates. A candidate that repeats the current skill or a
-    lower-numbered or previously evaluated candidate, or is shorter than
-    ``min_candidate_chars``, is regenerated with a retry note in place of
-    earlier candidates, up to ``max_duplicate_retries`` times. Live proposals
-    also need an error-driven correction section when training errors exist.
+    ``allow_partial`` is enabled by SkillProposer. Strict callers can still
+    require every slot. Completed responses are checkpointed inside each worker,
+    including when another worker fails with an endpoint or infrastructure error.
     """
 
     started = time.monotonic()
-    candidates: list[str] = [""] * count
-    diagnostics: list[dict[str, Any] | None] = [None] * count
-    attempts = [1] * count
-    retry_notes = [""] * count
+    state = ProposalState(state_path, {
+        "skill": skill, "summary": memory, "count": count, "domain": domain,
+        "dossier": dossier.text if dossier is not None else "",
+        "focus_ids": dossier.focus_ids if dossier is not None else (),
+        "avoid_skills": list(avoid_skills), "max_duplicate_retries": max_duplicate_retries,
+        "min_candidate_chars": min_candidate_chars, "require_error_rule": require_error_rule,
+    }, count)
+    focus_ids = dossier.focus_ids if dossier is not None else ()
 
-    def write(index: int) -> tuple[str, dict[str, Any] | None]:
-        progress(f"writing candidate skill {index + 1}/{count} (attempt {attempts[index]})")
+    def focus(index: int) -> str:
+        return focus_ids[(index + state.slots[index]["focus_offset"]) % len(focus_ids)] if focus_ids else "none"
+
+    def write(index: int) -> None:
+        slot = state.slots[index]
+        progress(f"writing candidate skill {index + 1}/{count} (attempt {slot['attempt']}, focus {focus(index)})")
         result = call(
             candidate_generator,
             domain=domain,
             current_skill=skill,
             training_summary=memory,
             training_evidence=dossier.text if dossier is not None else "",
-            focus_error_id=(
-                dossier.focus_ids[index % len(dossier.focus_ids)]
-                if dossier is not None and dossier.focus_ids else "none"
-            ),
+            focus_error_id=focus(index),
             candidate_number=index + 1,
             candidate_count=count,
-            candidate_attempt=attempts[index],
-            previous_candidates=retry_notes[index],
+            candidate_attempt=slot["attempt"],
+            previous_candidates=slot["retry_note"],
         )
         diagnostic = response_diagnostic() if response_diagnostic is not None else None
-        if diagnostic is not None and diagnostic.get("finish_reason") == "length":
-            progress(
-                f"candidate {index + 1}: attempt {attempts[index]} was truncated; "
-                f"{_format_response_diagnostic(diagnostic)}"
-            )
-            return "", diagnostic
         try:
-            return _read_output(result, "skill_document"), diagnostic
+            text = _read_output(result, "skill_document")
         except ValueError:
-            progress(
-                f"candidate {index + 1}: attempt {attempts[index]} returned no "
-                f"nonempty skill_document; {_format_response_diagnostic(diagnostic)}"
-            )
-            return "", diagnostic
+            text = ""
+        state.generated(index, text, diagnostic)
 
-    pending = list(range(count))
-    while pending:
-        for index, (text, diagnostic) in zip(pending, parallel_map(write, pending, threads)):
-            candidates[index] = text
-            diagnostics[index] = diagnostic
+    while any(slot["status"] in {"pending", "generated"} for slot in state.slots):
+        pending = [index for index, slot in enumerate(state.slots) if slot["status"] == "pending"]
+        parallel_map(write, pending, threads)
         previous_skills = [text for text in (skill, *avoid_skills) if text.strip()]
-        seen = {_canonical_skill(text) for text in previous_skills}
-        repeated = []
-        for index, candidate in enumerate(candidates):
-            if not candidate:
-                repeated.append(index)
-                retry_notes[index] = (
-                    _TRUNCATED_RETRY_NOTE
-                    if diagnostics[index] is not None and diagnostics[index].get("finish_reason") == "length"
-                    else _EMPTY_RETRY_NOTE
-                )
+        # Accepted slots keep priority across retries, even when a lower-numbered
+        # slot later produces the same text. Never discard an already valid skill.
+        previous_skills.extend(slot["candidate"] for slot in state.slots if slot["status"] == "ready")
+        for index, slot in enumerate(state.slots):
+            if slot["status"] != "generated":
+                continue
+            candidate, diagnostic = slot["candidate"], slot.get("diagnostic")
+            slot["focus_error_id"] = focus(index)
+            reason = ""
+            if diagnostic is not None and diagnostic.get("finish_reason") == "length":
+                reason, note = "truncated", _TRUNCATED_RETRY_NOTE
+            elif not candidate:
+                reason, note = "empty", _EMPTY_RETRY_NOTE
             elif len(candidate) < min_candidate_chars:
-                repeated.append(index)
-                retry_notes[index] = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
-                progress(
-                    f"candidate {index + 1}: rejected attempt {attempts[index]}, {len(candidate)} characters "
-                    f"is under min_candidate_chars={min_candidate_chars}; "
-                    f"parsed_skill={candidate[:80]!r}; {_format_response_diagnostic(diagnostics[index])}; retrying"
-                )
+                reason = "too_short"
+                note = _SHORT_RETRY_NOTE.format(length=len(candidate), minimum=min_candidate_chars)
             elif require_error_rule and dossier is not None and dossier.focus_ids and not _has_error_rule(candidate):
-                repeated.append(index)
-                retry_notes[index] = _UNFOCUSED_RETRY_NOTE
-                progress(f"candidate {index + 1}: missing an error-driven correction rule; retrying")
-            elif _canonical_skill(candidate) in seen or any(
-                _minor_rewrite(candidate, previous) for previous in previous_skills
+                reason, note = "missing_error_rule", _UNFOCUSED_RETRY_NOTE
+            elif any(
+                _canonical_skill(candidate) == _canonical_skill(previous) or _minor_rewrite(candidate, previous)
+                for previous in previous_skills
             ):
-                repeated.append(index)
-                retry_notes[index] = _DUPLICATE_RETRY_NOTE
-                progress(
-                    f"candidate {index + 1}: rejected attempt {attempts[index]}, it repeats or only lightly "
-                    "rewrites an earlier skill; retrying without showing earlier candidates"
-                )
-            else:
-                seen.add(_canonical_skill(candidate))
+                reason, note = "duplicate", _DUPLICATE_RETRY_NOTE
+            if not reason:
+                slot["status"] = "ready"
                 previous_skills.append(candidate)
-        for index in repeated:
-            if attempts[index] > max_duplicate_retries:
-                if not candidates[index]:
+                continue
+
+            slot["rejections"].append({
+                "attempt": slot["attempt"], "focus_error_id": focus(index), "reason": reason,
+                "skill_chars": len(candidate),
+            })
+            retry = slot["attempt"] <= max_duplicate_retries
+            detail = {
+                "empty": "returned no nonempty skill_document",
+                "too_short": f"{len(candidate)} characters is under min_candidate_chars={min_candidate_chars}",
+                "missing_error_rule": "missing an error-driven correction rule",
+                "duplicate": "it repeats or only lightly rewrites an earlier skill",
+                "truncated": "response reached the output token limit",
+            }[reason]
+            action = "retrying" if retry else "retry limit reached; skipping this slot"
+            progress(f"candidate {index + 1}: rejected attempt {slot['attempt']}, {detail}; {action}")
+            if reason in {"empty", "too_short", "truncated"}:
+                progress(f"candidate {index + 1}: parsed_skill={candidate[:80]!r}; {_format_response_diagnostic(diagnostic)}")
+            if retry:
+                if reason == "duplicate" and len(focus_ids) > 1:
+                    slot["focus_offset"] += 1
+                    progress(f"candidate {index + 1}: switching to training error {focus(index)}")
+                slot.update(status="pending", attempt=slot["attempt"] + 1, retry_note=note, candidate="")
+            else:
+                slot["status"] = "skipped"
+            if not retry and not allow_partial:
+                state.save()
+                if not candidate or reason == "truncated":
                     raise ValueError(
                         f"candidate {index + 1}: model response has no nonempty 'skill_document' field "
                         f"after {max_duplicate_retries + 1} attempts"
@@ -196,9 +207,12 @@ def _write_candidates(
                     f"model did not produce a distinct skill candidate {index + 1} of at least "
                     f"{min_candidate_chars} characters after {max_duplicate_retries + 1} attempts"
                 )
-            attempts[index] += 1
-        pending = repeated
-    progress(f"candidate writing: {count} candidates in {time.monotonic() - started:.1f} s")
+        state.save()
+    candidates = state.finish()
+    progress(
+        f"candidate writing: {len(candidates)}/{count} valid candidates, {count - len(candidates)} skipped "
+        f"in {time.monotonic() - started:.1f} s"
+    )
     return candidates
 
 
@@ -261,6 +275,7 @@ def _run_proposal(
         max_duplicate_retries=max_duplicate_retries,
         dossier=training_error_dossier(records),
         require_error_rule=True,
+        allow_partial=True,
     )
     return memory, candidates
 
@@ -313,6 +328,8 @@ class SkillProposer:
     merges the summaries; ``rolling`` folds the chunks into one memory in
     order, as the original experiment did.
     """
+
+    supports_proposal_checkpoint = True
 
     def __init__(
         self,
@@ -445,6 +462,7 @@ class SkillProposer:
         self, skill: str, summary: str, count: int, domain: str, *,
         records: list[dict] | None = None, dossier: TrainingErrorDossier | None = None,
         avoid_skills: Sequence[str] = (),
+        state_path: Path | None = None,
     ) -> list[str]:
         if self._proposal_uses_dspy:
             progress("candidate writer format: markdown_chat_v1 (DSPy Predict with plain Markdown output)")
@@ -466,6 +484,8 @@ class SkillProposer:
             response_diagnostic=(
                 (lambda: lm_response_diagnostic(self.lm)) if self._proposal_uses_dspy else None
             ),
+            allow_partial=True,
+            state_path=state_path,
         )
 
     def propose(self, skill: str, records: list[dict], count: int, domain: str) -> list[str]:
@@ -474,8 +494,8 @@ class SkillProposer:
 
 
 def _candidate_texts(texts: list[str], expected_count: int) -> list[str]:
-    if len(texts) != expected_count:
-        raise RuntimeError(f"Proposer returned {len(texts)} candidates; expected {expected_count}")
+    if len(texts) > expected_count:
+        raise RuntimeError(f"Proposer returned {len(texts)} candidates; expected at most {expected_count}")
     if any(not isinstance(text, str) or not text.strip() for text in texts):
         raise RuntimeError("Proposer returned an empty or invalid skill candidate")
     if len(set(texts)) != len(texts):

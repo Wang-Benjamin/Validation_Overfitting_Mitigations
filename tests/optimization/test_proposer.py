@@ -145,14 +145,14 @@ class ProposerTests(unittest.TestCase):
                 "math",
             )
 
-    def test_incomplete_candidate_is_an_error(self) -> None:
+    def test_incomplete_candidates_exhaust_retries_and_return_an_empty_batch(self) -> None:
         proposer = SkillProposer(
             summary_mode="rolling",
             summary_predictor=lambda **kw: {"updated_summary": "patterns"},
             proposal_predictor=lambda **kw: {"skill_document": ""},
         )
-        with self.assertRaisesRegex(ValueError, "nonempty 'skill_document'"):
-            proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 4, "math")
+        candidates = proposer.propose("", [{"task": "t", "answer": "a", "correct": False, "details": {}}], 4, "math")
+        self.assertEqual(candidates, [])
 
     def test_duplicate_candidate_is_regenerated(self) -> None:
         attempts: list[tuple[int, int]] = []

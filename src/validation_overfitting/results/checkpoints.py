@@ -2,9 +2,10 @@
 
 A stage folder ``checkpoints/<stage>/`` holds one answer log per evaluation
 pass (``<pass>.answers.jsonl``), the proposer's summary state
-(``summary.json``) and the candidate texts (``candidates.json``), which are
-saved before any candidate is scored. Every attempt at the stage shares the
-folder; it is deleted only after the stage's history event is written.
+(``summary.json``), per-slot proposal progress (``proposal.json``), and the final
+candidate texts (``candidates.json``), saved before any candidate is scored.
+Every attempt at the stage shares the folder; it is deleted only after the
+stage's history event is written.
 """
 
 from __future__ import annotations
@@ -26,6 +27,10 @@ class StageCheckpoint:
     @property
     def summary_state(self) -> Path:
         return self.directory / "summary.json"
+
+    @property
+    def proposal_state(self) -> Path:
+        return self.directory / "proposal.json"
 
     @property
     def candidates_path(self) -> Path:

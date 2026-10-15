@@ -171,10 +171,18 @@ def _propose(
             f"and {len(prior_skills)} prior skill texts to avoid"
         )
         with meter.stage("candidate_writing", "proposer"):
-            return proposer.write_candidates(
+            checkpoint_options = (
+                {"state_path": checkpoint.proposal_state}
+                if getattr(proposer, "supports_proposal_checkpoint", False) else {}
+            )
+            candidates = proposer.write_candidates(
                 skill, summary, count, domain,
                 dossier=dossier, avoid_skills=prior_skills,
+                **checkpoint_options,
             )
+            if checkpoint_options:
+                store.save_proposal_report(epoch, checkpoint.proposal_state)
+            return candidates
     with meter.stage("summary_and_candidate_writing", "proposer"):
         return proposer.propose(skill, records, count, domain)
 
@@ -195,8 +203,9 @@ def run_experiment(
     """Run or resume one model–dataset–seed–validation-size experiment.
 
     This function does not use validation or test records as proposer input.
-    A failure stops the run instead of silently converting infrastructure
-    problems into incorrect answers. Every stage keeps a checkpoint (answers,
+    Infrastructure failures stop the run. Candidate slots that exhaust their
+    quality retries are skipped; an epoch with no valid candidates keeps the
+    incumbent. Every stage keeps a checkpoint (answers,
     summary state, candidates), so a restart continues where it stopped and
     the history equals that of an uninterrupted run.
 
@@ -418,8 +427,12 @@ def run_experiment(
             candidate_scores.append(candidate_score)
 
         # The rule sees validation accuracies only.
-        decision = acceptance.decide(candidate_scores, val_accuracy)
-        best_index, accepted = decision.best_index, decision.accepted
+        if candidate_scores:
+            decision = acceptance.decide(candidate_scores, val_accuracy)
+            best_index, accepted = decision.best_index, decision.accepted
+        else:
+            best_index, accepted = None, False
+            progress(f"epoch {epoch}: no valid candidates; retaining the current skill and advancing")
         if accepted:
             candidate_skill = candidates[best_index]
             reused = subset_answers.get(best_index, {})
@@ -472,6 +485,13 @@ def run_experiment(
         # Per-stage wall time and LM tokens; they differ between otherwise equal runs.
         event["timing_s"] = meter.timing
         event["lm_tokens"] = meter.tokens
+        if len(candidates) < spec.candidate_count:
+            event.update(
+                candidate_count_requested=spec.candidate_count,
+                candidate_count_valid=len(candidates),
+                candidate_count_skipped=spec.candidate_count - len(candidates),
+                proposal_status="partial" if candidates else "no_valid_candidates",
+            )
         if spec.train_examples is not None:
             event["train_size"] = len(epoch_train)
             event["train_ids_sha256"] = _ids_hash(epoch_train)

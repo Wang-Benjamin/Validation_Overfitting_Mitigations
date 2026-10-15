@@ -172,6 +172,11 @@ class RunStore:
         path = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_error_evidence.jsonl"
         return _save_immutable_bytes(path, (text + "\n").encode("utf-8"))
 
+    def save_proposal_report(self, epoch: int, checkpoint_path: Path) -> Path:
+        """Retain candidate-slot outcomes after the transient checkpoint is removed."""
+        path = self.run_dir / "train" / f"epoch_{self._index(epoch, 'epoch', 1):03d}_proposals.json"
+        return _save_immutable_bytes(path, checkpoint_path.read_bytes())
+
     def _candidate_dir(self, epoch: int) -> Path:
         return self.run_dir / "skills" / "candidates" / f"epoch_{self._index(epoch, 'epoch', 1):03d}"
 
