@@ -20,7 +20,6 @@ from ..llm.client import (
 )
 from ..utils.parallel import parallel_map
 from ..utils.progress import progress
-from ..config import SUMMARY_MODES
 from ..evaluation.evaluate import _num_threads
 from .candidate_writer import _candidate_predictor
 from .evidence import TrainingErrorDossier, training_error_dossier
@@ -47,6 +46,8 @@ _CANDIDATE_SIGNATURE = (
     "candidate_number, candidate_count, candidate_attempt, previous_candidates -> skill_document"
 )
 PROPOSER_PROTOCOL = "error_grounded_v1"
+# Summary modes of this proposer; error_tagging belongs to the v3 proposer.
+SUMMARY_MODES = ("map_reduce", "rolling")
 
 
 def _canonical_skill(text: str) -> str:

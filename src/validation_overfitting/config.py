@@ -10,7 +10,10 @@ from typing import Any
 
 DATASET_NAMES = ("harp",)
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
-SUMMARY_MODES = ("map_reduce", "rolling")
+SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
+# error_grounded_v1: map-reduce error ledger plus sampled failed examples
+# (results_v3). v3: per-error tagging and targeted section edits (results_v4).
+PROPOSER_PROTOCOLS = ("error_grounded_v1", "v3")
 
 
 @dataclass(frozen=True)
@@ -134,8 +137,10 @@ class ExperimentConfig:
     train_examples: int | None = None
     train_sampling: str = "fixed"
     # map_reduce summarizes feedback chunks concurrently and merges them;
-    # rolling folds them into one memory in order (the original protocol).
+    # rolling folds them into one memory in order (the original protocol);
+    # error_tagging tags every wrong training answer (proposer_protocol v3 only).
     summary_mode: str = "map_reduce"
+    proposer_protocol: str = "error_grounded_v1"
     proposer: ProposerConfig = ProposerConfig()
     acceptance: AcceptanceConfig = AcceptanceConfig()
     # Every candidate is also scored on this many test questions (fixed by
@@ -186,6 +191,10 @@ class ExperimentConfig:
             raise ValueError("candidate_test_examples must be a nonnegative integer or 'all'")
         if self.summary_mode not in SUMMARY_MODES:
             raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
+        if self.proposer_protocol not in PROPOSER_PROTOCOLS:
+            raise ValueError(f"proposer_protocol must be one of {PROPOSER_PROTOCOLS}")
+        if (self.proposer_protocol == "v3") != (self.summary_mode == "error_tagging"):
+            raise ValueError("proposer_protocol v3 requires summary_mode error_tagging, and only v3 supports it")
         if not 0 < self.max_feedback_chars:
             raise ValueError("max_feedback_chars must be positive")
 

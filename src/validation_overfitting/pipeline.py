@@ -156,6 +156,8 @@ def run_configured(
                     num_retries=model.api_retries,
                 )
                 solver = Solver(lm=solver_lm)
+                if config.proposer_protocol != PROPOSER_PROTOCOL:
+                    raise NotImplementedError(f"proposer_protocol {config.proposer_protocol!r} is not implemented yet")
                 proposer = SkillProposer(
                     lm=proposer_lm,
                     max_feedback_chars=config.max_feedback_chars,
@@ -170,7 +172,7 @@ def run_configured(
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction, method)
                     store = RunStore(run_dir)
                     run_config = {
-                        "proposer_protocol": PROPOSER_PROTOCOL,
+                        "proposer_protocol": config.proposer_protocol,
                         "model": model.public_dict(),
                         "resolved_api_base": model.resolved_api_base(),
                         "dataset": dataset_config.name,
