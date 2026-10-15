@@ -6,7 +6,7 @@ This folder contains the full procedure for running the experiments on the unive
 |---|---|
 | `00_resume.sh` | **After a reset:** checks the environments, starts vLLM in tmux session `vllm`, waits for it, then (re)starts every run in `runs.txt` in tmux session `exp`. Does nothing if everything is already up; `DRY_RUN=1` only prints what it would do |
 | `runs.txt` | The runs `00_resume.sh` restarts, one per line: `<model> <dataset> <seed> <fraction> [extra run arguments]` |
-| `01_setup.sh` | First-time install under `$HOME`: Miniforge with tmux (`~/miniforge3`), vLLM 0.11.0 (`~/miniforge3/envs/vllm128`), the experiment code (`~/envs/vo`); then runs the tests |
+| `01_setup.sh` | First-time install under `$HOME`: Miniforge with tmux (`~/miniforge3`), vLLM 0.11.0 (existing Conda prefix or `~/.conda/envs/vllm128`), the experiment code (`~/envs/vo`); then runs the tests |
 | `02_start_vllm.sh` | Starts Qwen3-4B with thinking disabled in tmux, waits until it is ready, and checks that thinking really is off |
 | `03_run.sh` | Starts or resumes one experiment in its own window of tmux session `exp` (16 concurrent requests by default) |
 | `04_status.sh` | Shows whether vLLM and the runs are up, plus the accuracy of every epoch so far |
@@ -32,7 +32,7 @@ How the pieces fit:
 experiment code (~/envs/vo, tmux session exp)
    │  OpenAI-style HTTP requests to localhost:8000 with key "local"
    ▼
-vLLM (~/miniforge3/envs/vllm128, tmux session vllm) ── runs Qwen/Qwen3-4B on the GPU
+vLLM (resolved Conda environment, tmux session vllm) ── runs Qwen/Qwen3-4B on the GPU
 ```
 
 The experiment code does not load the model itself; it only sends requests. Start vLLM first, then the experiment.

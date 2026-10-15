@@ -16,8 +16,18 @@ LOG_DIR="$REPO/logs"                      # vLLM and experiment logs (ignored by
 RUNS_FILE="$REPO/scripts/server/runs.txt"
 
 # Everything lives under $HOME, so a reset that wipes /opt/conda needs no reinstall.
-CONDA_HOME="${CONDA_HOME:-$HOME/miniforge3}"      # Miniforge: conda, tmux and the vLLM env
-VLLM_PREFIX="$CONDA_HOME/envs/$VLLM_ENV"
+CONDA_HOME="${CONDA_HOME:-$HOME/miniforge3}"      # Miniforge: conda and tmux
+# Conda may create named envs in ~/.conda/envs even when its executable lives
+# under ~/miniforge3. Prefer an existing Python; pin new installs under ~/.conda.
+if [ -z "${VLLM_PREFIX:-}" ]; then
+  if [ -x "$HOME/.conda/envs/$VLLM_ENV/bin/python" ]; then
+    VLLM_PREFIX="$HOME/.conda/envs/$VLLM_ENV"
+  elif [ -x "$CONDA_HOME/envs/$VLLM_ENV/bin/python" ]; then
+    VLLM_PREFIX="$CONDA_HOME/envs/$VLLM_ENV"
+  else
+    VLLM_PREFIX="$HOME/.conda/envs/$VLLM_ENV"
+  fi
+fi
 VO_VENV="${VO_VENV:-$HOME/envs/vo}"               # experiment code (validation-overfitting)
 TMUX_BIN="$CONDA_HOME/bin/tmux"
 

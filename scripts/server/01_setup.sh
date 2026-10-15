@@ -2,7 +2,7 @@
 # Install everything under $HOME on the JupyterHub GPU server. Safe to rerun:
 # finished steps are skipped, so after a reset that keeps $HOME it only checks.
 #   ~/miniforge3                 Miniforge (conda) with tmux
-#   ~/miniforge3/envs/vllm128    vLLM 0.11.0 (python 3.12, transformers<5)
+#   ~/.conda/envs/vllm128       vLLM 0.11.0 (or an existing Miniforge env)
 #   ~/envs/vo                    the experiment code (pip install -e .[test])
 # Usage: bash scripts/server/01_setup.sh
 set -euo pipefail
@@ -29,11 +29,11 @@ git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$REPO" \
   || git config --global --add safe.directory "$REPO"
 
 echo "== 3/6 vLLM environment ($VLLM_PREFIX: python 3.12, vllm==$VLLM_VERSION, transformers<5) =="
-[ -d "$VLLM_PREFIX" ] || conda create -y -n "$VLLM_ENV" python=3.12 pip
+[ -x "$VLLM_PREFIX/bin/python" ] || conda create -y -p "$VLLM_PREFIX" python=3.12 pip
 # Some Conda environments contain Python but no pip. Repair an environment left
 # in that state by an earlier setup attempt before installing vLLM.
 if ! "$VLLM_PREFIX/bin/python" -m pip --version >/dev/null 2>&1; then
-  conda install -y -n "$VLLM_ENV" pip
+  conda install -y -p "$VLLM_PREFIX" pip
 fi
 if [ "$("$VLLM_PREFIX/bin/python" -c 'import vllm; print(vllm.__version__)' 2>/dev/null || true)" != "$VLLM_VERSION" ]; then
   "$VLLM_PREFIX/bin/python" -m pip install "vllm==$VLLM_VERSION"
