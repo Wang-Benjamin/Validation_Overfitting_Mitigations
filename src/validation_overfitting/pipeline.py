@@ -53,7 +53,7 @@ def run_directory(
 
 
 def baseline_directory(root: str | Path, model: str, dataset: str, seed: int, method: str = METHOD) -> Path:
-    """``<root>/<dataset>/<method>/<model>/baseline/seed_<seed>``: shared by every fraction of a seed."""
+    """Full-split baseline for noise measurements; training baselines live in each run."""
 
     return Path(root) / _safe_token(dataset) / _safe_token(method) / _safe_token(model) / "baseline" / f"seed_{seed}"
 
@@ -173,15 +173,12 @@ def run_configured(
                         summary_mode=config.summary_mode,
                         min_candidate_chars=config.proposer.min_candidate_chars,
                     )
-                shared_baseline = ensure_shared_baseline(
-                    baseline_directory(output_root, model.name, dataset_config.name, seed, method),
-                    bundle, solver=solver, model=model.name, seed=seed,
-                )
                 for fraction in fractions:
                     run_dir = run_directory(output_root, model.name, dataset_config.name, seed, fraction, method)
                     store = RunStore(run_dir)
                     run_config = {
                         "proposer_protocol": config.proposer_protocol,
+                        "baseline_scope": "selected_validation",
                         "model": model.public_dict(),
                         "resolved_api_base": model.resolved_api_base(),
                         "dataset": dataset_config.name,
@@ -220,7 +217,6 @@ def run_configured(
                             train_sampling=config.train_sampling,
                         ),
                         extend_epochs=extend_epochs,
-                        shared_baseline=shared_baseline,
                         after_epoch=(lambda store: generate_run_plots(store.run_dir)) if plot else None,
                         acceptance=rule,
                         candidate_test_examples=config.candidate_test_examples,
@@ -250,9 +246,9 @@ def estimate_configured(
 ) -> dict[str, Any]:
     """Count required solver calls without starting any model.
 
-    The empty-skill baseline is scored once per (dataset, model, seed) on the
-    full validation and test splits and shared by every fraction; each run's
-    count covers its epochs only. The upper bound assumes every epoch accepts
+    The empty-skill baseline is scored for each run on its selected validation
+    subset and the full test split. Baseline calls are listed separately from
+    each run's epoch calls. The upper bound assumes every epoch accepts
     a skill and hence regrades the test set. Proposer summary calls depend on
     actual feedback lengths, so only their candidate-generation lower bound is
     included.
@@ -274,11 +270,6 @@ def estimate_configured(
                 seed,
                 **dataset_config.loader_options(),
             )
-            for model in models:
-                baselines.append({
-                    "model": model.name, "dataset": dataset_config.name, "seed": seed,
-                    "solver_calls": len(bundle.validation) + len(bundle.test),
-                })
             for fraction in fractions:
                 val_size = len(validation_subset(bundle.validation, fraction, seed))
                 train_size = (
@@ -293,6 +284,11 @@ def estimate_configured(
                 ))
                 epoch_minimum = train_size + config.candidate_count * (val_size + subset_size)
                 for model in models:
+                    baselines.append({
+                        "model": model.name, "dataset": dataset_config.name, "seed": seed,
+                        "validation_fraction": fraction,
+                        "solver_calls": val_size + len(bundle.test),
+                    })
                     runs.append(
                         {
                             "model": model.name,
@@ -314,7 +310,7 @@ def estimate_configured(
     baseline_calls = sum(row["solver_calls"] for row in baselines)
     return {
         "runs": runs,
-        "shared_baselines": baselines,
+        "run_baselines": baselines,
         "total_runs": len(runs),
         "total_solver_calls_minimum": baseline_calls + sum(row["solver_calls_minimum"] for row in runs),
         "total_solver_calls_if_every_update_accepted": baseline_calls + sum(

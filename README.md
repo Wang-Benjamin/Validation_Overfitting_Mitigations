@@ -17,6 +17,8 @@ of complete replacement skill documents. Every candidate is evaluated on the
 same fixed validation subset. A candidate replaces the incumbent only when its
 validation accuracy is strictly higher. The test set is evaluated at baseline
 and after accepted changes; its results never enter proposal or selection prompts.
+Each run's empty-skill baseline scores only that run's selected validation
+subset, plus the full test set.
 
 The current error-grounded proposer summarizes training failures as an evidence
 ledger with counts and record IDs, then gives each candidate a different failed

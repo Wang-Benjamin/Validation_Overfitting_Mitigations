@@ -22,7 +22,7 @@ from ..results.run_metrics import write_run_metrics
 from ..results.store import RunStore
 from ..utils.progress import progress
 from .acceptance import GREEDY, AcceptanceRule
-from .baseline import SharedBaseline, ensure_shared_baseline
+from .baseline import ensure_shared_baseline
 from .error_tagging import build_error_table, render_error_table, training_feedback_records
 from .evidence import training_error_dossier
 from .feedback import summary_steps
@@ -234,7 +234,6 @@ def run_experiment(
     store: RunStore,
     spec: RunSpec,
     extend_epochs: int = 0,
-    shared_baseline: SharedBaseline | None = None,
     after_epoch: Callable[[RunStore], None] | None = None,
     acceptance: AcceptanceRule = GREEDY,
     candidate_test_examples: int | str = 0,
@@ -253,9 +252,9 @@ def run_experiment(
     events, so repeating the same request adds nothing. The run stops after
     ``spec.epochs`` plus all recorded extensions.
 
-    The empty-skill baseline comes from ``shared_baseline``, scored once per
-    (dataset, method, model, seed); without one, it is scored into the run
-    folder's ``baseline/``. After the baseline and after every epoch the
+    The empty-skill baseline is scored on this run's selected validation
+    subset and the full test split into the run folder's ``baseline/``.
+    After the baseline and after every epoch the
     metric files are rewritten and ``after_epoch`` (e.g. plotting) runs.
 
     With ``candidate_test_examples`` (a count or ``"all"``), every candidate is
@@ -288,6 +287,7 @@ def run_experiment(
         "epochs": spec.epochs,
         "candidate_count": spec.candidate_count,
         "starting_skill": "empty",
+        "baseline_scope": "selected_validation",
     }
     if spec.train_examples is not None:
         # Recorded only when sampling is on, so existing full-split runs resume unchanged.
@@ -342,14 +342,12 @@ def run_experiment(
         current_skill = ""
         skill_version = 0
         store.save_skill(skill_version, current_skill)
-        if shared_baseline is None:
-            shared_baseline = ensure_shared_baseline(
-                store.run_dir / "baseline", bundle, solver=solver, model=spec.model, seed=spec.seed
-            )
-        # The shared baseline answered the full validation split; this run's
-        # baseline is its accuracy on the selected questions.
-        val_accuracy = shared_baseline.validation_accuracy(selected_val)
-        test_accuracy = shared_baseline.test_accuracy
+        baseline = ensure_shared_baseline(
+            store.run_dir / "baseline", bundle, solver=solver, model=spec.model, seed=spec.seed,
+            validation_examples=selected_val,
+        )
+        val_accuracy = baseline.validation_accuracy(selected_val)
+        test_accuracy = baseline.test_accuracy
         cumulative_val_evals = len(selected_val)
         baseline_event = {
             "record_type": "baseline",
@@ -367,7 +365,8 @@ def run_experiment(
             "far_numerator": 0,
             "far_denominator": 0,
             "far_rate": None,
-            "shared_baseline": shared_baseline.reference(store.run_dir),
+            # Keep the historical reference key so older result readers work.
+            "shared_baseline": baseline.reference(store.run_dir),
         }
         store.save_baseline(baseline_event)
         store.append_event(baseline_event)

@@ -242,20 +242,24 @@ class RunnerTests(unittest.TestCase):
             datasets=(DatasetConfig(name="harp"),),
             epochs=2,
             seeds=(0,),
-            validation_fractions=(1.0,),
+            validation_fractions=(0.5, 1.0),
             candidate_count=2,
         )
         with patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle):
             estimate = estimate_configured(config)
-        self.assertEqual(estimate["total_runs"], 1)
-        # Shared baseline: two validation + two test. Each epoch: two train +
-        # two candidates over two validation and the two-question test subset
-        # (the default 300 covers the whole fixture test split), after which an
-        # accepted candidate has no test questions left to answer.
-        self.assertEqual(estimate["shared_baselines"], [{"model": "fixture", "dataset": "harp", "seed": 0, "solver_calls": 4}])
+        self.assertEqual(estimate["total_runs"], 2)
+        # Each fraction gets its own validation baseline (one or two questions)
+        # and the full two-question test baseline. The candidate test subset
+        # covers both test questions, so acceptance adds no more test calls.
+        self.assertEqual(estimate["run_baselines"], [
+            {"model": "fixture", "dataset": "harp", "seed": 0,
+             "validation_fraction": 0.5, "solver_calls": 3},
+            {"model": "fixture", "dataset": "harp", "seed": 0,
+             "validation_fraction": 1.0, "solver_calls": 4},
+        ])
         self.assertEqual(estimate["runs"][0]["candidate_test_subset_size"], 2)
-        self.assertEqual(estimate["total_solver_calls_minimum"], 4 + 2 * (2 + 2 * (2 + 2)))
-        self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], 4 + 2 * (2 + 2 * (2 + 2)))
+        self.assertEqual(estimate["total_solver_calls_minimum"], 3 + 2 * (2 + 2 * (1 + 2)) + 4 + 2 * (2 + 2 * (2 + 2)))
+        self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], estimate["total_solver_calls_minimum"])
 
     def test_resume_after_baseline_artifact_without_history_event(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

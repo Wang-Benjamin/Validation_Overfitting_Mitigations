@@ -83,7 +83,7 @@ bash scripts/server/05_backup.sh
 epochs: 10
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 proposer_protocol: v3      # per-error tagging + targeted sections
-output_dir: results_v4     # v3 runs; results_v3 (error_grounded_v1) and results_v2 stay separate
+output_dir: results_v5     # per-fraction baselines; earlier v3 runs remain in results_v4
 summary_mode: error_tagging
 max_feedback_chars: 24000
 train_examples: 1000        # 1,000 training problems per epoch
@@ -108,7 +108,7 @@ train_sampling: per_epoch   # a new sample each epoch (fixed = the same sample e
 
 | Stage | Approximate time (1,000 training problems per epoch) |
 |---|---|
-| Baseline (validation + test, ~6,100 problems; runs once) | ~45 minutes |
+| Baseline (selected validation subset + full test; once per run) | Varies with validation fraction |
 | Solve 1,000 training problems | ~7 minutes |
 | Summarize training feedback (~95 chunks, **strictly one after another**) | ~30–50 minutes (estimate) |
 | Write 4 candidate skills | a few minutes |
@@ -124,11 +124,11 @@ Each feedback-summary step needs the previous step's result, so it cannot run in
 
 ```bash
 # Mean ± std over seeds per validation fraction, plus summary.csv, per dataset/method/model:
-#   results_v4/summary/<dataset>/<method>/<model>/aggregate.json
-validation-overfitting aggregate --runs-dir results_v4
+#   results_v5/summary/<dataset>/<method>/<model>/aggregate.json
+validation-overfitting aggregate --runs-dir results_v5
 
 # Evaluation noise of the empty skill (repeat 0 is the shared baseline) and, with
-# --placebo, the placebo selection control; results in results_v4/<dataset>/noise/<model>/seed_<seed>/
+# --placebo, the placebo selection control; results in results_v5/<dataset>/noise/<model>/seed_<seed>/
 validation-overfitting noise --config configs/experiment.yaml --dataset harp --model qwen --seed 0 --repeats 4 --placebo
 ```
 
@@ -146,12 +146,12 @@ validation-overfitting noise --config configs/experiment.yaml --dataset harp --m
 ---
 ## 5. Saving results and resuming
 
-Each new run's results are in `results_v4/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results_v4/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
+Each new run's results are in `results_v5/<dataset>/<method>/<model>/val_<fraction>/seed_<seed>/`, e.g. `results_v5/harp/greedy/qwen/val_10000/seed_0/` (the fraction is in basis points; `greedy` is the current selection method):
 
 | File | Contents |
 |---|---|
 | `config.json`, `manifest.json` | The run's settings, the dataset source, and which problems are in each split |
-| `metrics/baseline.json` | Validation and test accuracy with no skill, read from the shared baseline (path and SHA-256 recorded) |
+| `baseline/` and `metrics/baseline.json` | Empty-skill answers on this run's selected validation subset and the full test set; baseline accuracy, path, and SHA-256 |
 | `metrics/history.jsonl` | One record per epoch and per candidate skill |
 | `skills/accepted/` | The accepted skills (`skill_000.md` is the empty starting skill) |
 | `skills/candidates/epoch_NNN/` | Every candidate skill of an epoch and its validation score |
@@ -163,9 +163,9 @@ Each new run's results are in `results_v4/<dataset>/<method>/<model>/val_<fracti
 | `checkpoints/<stage>/` | Resumable state of an unfinished epoch (answers so far, summary state, candidates); deleted when the epoch completes |
 | `metrics/restarts.jsonl` | One line per stage that resumed from a checkpoint |
 
-The empty skill is scored once per model and seed, on the full validation and test splits, in `results_v4/<dataset>/<method>/<model>/baseline/seed_<seed>/`; every validation fraction reads its baseline from there.
+Each training run scores the empty skill on its selected validation subset and the full test set in its own `baseline/` folder. For example, a 0.25 run with 765 validation problems scores 192 validation problems at baseline. The separate `noise` command still uses a full-split baseline in `results_v5/<dataset>/<method>/<model>/baseline/seed_<seed>/` so its repeat measurements cover every validation problem.
 
-`results_v4/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v4/summary/`. Earlier protocols' output remains in `results_v3/` (error_grounded_v1) and `results_v2/`.
+`results_v5/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v5/summary/`. Earlier output remains in `results_v4/` (v3 with a shared full-validation baseline), `results_v3/` (error_grounded_v1), and `results_v2/`.
 
 **Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running `00_resume.sh` (or the same `03_run.sh` command) again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
 

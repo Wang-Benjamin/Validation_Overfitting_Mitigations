@@ -1,4 +1,4 @@
-"""The empty-skill baseline is scored once per (dataset, method, model, seed) and shared by every fraction."""
+"""Each training run scores its own validation subset at the empty-skill baseline."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class EmptySkillSolver:
 
 
 class SharedBaselineTests(unittest.TestCase):
-    def test_every_fraction_reads_one_baseline_restricted_to_its_questions(self):
+    def test_every_fraction_scores_only_its_validation_questions(self):
         solvers: list[EmptySkillSolver] = []
         with tempfile.TemporaryDirectory() as temp:
             config = ExperimentConfig(
@@ -55,26 +55,31 @@ class SharedBaselineTests(unittest.TestCase):
                 patch("validation_overfitting.pipeline.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
             ):
                 results = run_configured(config, plot=False)
-            baseline_dir = baseline_directory(temp, "fixture", "harp", 0)
-            self.assertTrue((baseline_dir / "baseline.json").exists())
-            self.assertFalse((baseline_dir / "checkpoints").exists())
             empty_skill_calls = [task for task, skill in solvers[0].calls if skill == ""]
-            # The full validation and test splits, once for all three fractions (plus the training solves).
-            self.assertEqual(sum(task.startswith(("validation", "test")) for task in empty_skill_calls), 8 + 4)
+            # The 2, 4, and 8 selected validation questions are scored in their
+            # respective runs; each baseline also scores all 4 test questions.
+            self.assertEqual(sum(task.startswith("validation") for task in empty_skill_calls), 2 + 4 + 8)
+            self.assertEqual(sum(task.startswith("test") for task in empty_skill_calls), 3 * 4)
+            self.assertFalse((baseline_directory(temp, "fixture", "harp", 0) / "baseline.json").exists())
 
             for result in results:
                 store = RunStore(result["run_dir"])
+                baseline_dir = store.run_dir / "baseline"
+                self.assertTrue((baseline_dir / "baseline.json").exists())
+                self.assertFalse((baseline_dir / "checkpoints").exists())
                 event = next(e for e in store.load_history() if e["record_type"] == "baseline")
                 selected = validation_subset(BUNDLE.validation, result["validation_fraction"], 0)
                 expected = sum(example.id in {"validation-0", "validation-1", "validation-2"} for example in selected) / len(selected)
                 self.assertEqual(event["validation_accuracy"], expected)
                 self.assertEqual(event["validation_size"], len(selected))
                 self.assertEqual(event["test_accuracy"], 0.25)
-                self.assertEqual(event["shared_baseline"]["path"], "../../baseline/seed_0")
+                self.assertEqual(event["shared_baseline"]["path"], "baseline")
+                self.assertEqual(set(load_run_baseline(store).validation), {example.id for example in selected})
                 self.assertFalse((Path(result["run_dir"]) / "validation" / "epoch_000.jsonl").exists())
                 self.assertEqual(load_run_baseline(store).directory, baseline_dir.resolve())
 
             # A changed baseline no longer matches the hash recorded in the history.
+            baseline_dir = Path(results[0]["run_dir"]) / "baseline"
             (baseline_dir / "baseline.json").write_text("{}")
             with self.assertRaisesRegex(ValueError, "changed since the run recorded it"):
                 load_run_baseline(RunStore(results[0]["run_dir"]))

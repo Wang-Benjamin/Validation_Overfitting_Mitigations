@@ -76,7 +76,7 @@ class ThresholdRunTests(unittest.TestCase):
             small, large = results[0.05], results[0.2]
             self.assertEqual(Path(small["run_dir"]).relative_to(temp).parts[:3], ("harp", "threshold_0p05", "m"))
             self.assertEqual(Path(large["run_dir"]).relative_to(temp).parts[:3], ("harp", "threshold_0p2", "m"))
-            self.assertTrue((Path(temp) / "harp" / "threshold_0p05" / "m" / "baseline" / "seed_0" / "baseline.json").exists())
+            self.assertTrue((Path(small["run_dir"]) / "baseline" / "baseline.json").exists())
             self.assertEqual((small["skill_version"], large["skill_version"]), (1, 0))
             saved = json.loads((Path(small["run_dir"]) / "config.json").read_text())
             self.assertEqual(saved["acceptance"], {"rule": "threshold", "min_gain": 0.05})

@@ -32,10 +32,10 @@ seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
 # Proposer protocol v3 (per-error tagging, one targeted section per candidate).
-# results_v3 holds the error_grounded_v1 runs and results_v2 the generic
-# summarizer runs; neither is resumed by this setting.
+# results_v4 holds the earlier v3 runs with a full-validation shared baseline.
+# A new directory keeps the selected-validation baseline protocol separate.
 proposer_protocol: v3
-output_dir: results_v4
+output_dir: results_v5
 max_feedback_chars: 24000
 # error_tagging: tag every wrong training answer (required by proposer_protocol v3).
 # error_grounded_v1 uses map_reduce or rolling.

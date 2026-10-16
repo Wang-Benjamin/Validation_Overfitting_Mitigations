@@ -32,7 +32,7 @@ seeds: [0]
 validation_fractions: [0.25, 1.0]
 candidate_count: 4
 proposer_protocol: v3
-output_dir: runs_smoke_v3
+output_dir: runs_smoke_v3_subset_baseline
 max_feedback_chars: 24000
 summary_mode: error_tagging
 error_types: configs/error_types.yaml

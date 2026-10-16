@@ -32,9 +32,15 @@ results_v4/*
 results_v4/*/*
 !results_v4/*/dataset_info.json
 !results_v4/summary/**
+results_v5/*
+!results_v5/*/
+results_v5/*/*
+!results_v5/*/dataset_info.json
+!results_v5/summary/**
 pilots/
 runs_smoke/
 runs_smoke_v3/
+runs_smoke_v3_subset_baseline/
 *.tgz
 
 # IDE settings

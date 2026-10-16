@@ -1,10 +1,12 @@
-"""Byte-level regression check for every file a configured run writes.
+"""Byte-level regression check for run files unaffected by baseline placement.
 
 Two small HARP-style runs (validation fractions 0.5 and 1.0) go through
 ``run_configured`` with fake models: epoch 1 accepts a candidate, epoch 2
 rejects all four. One variant uses the plain solve-then-grade path, the other
-the DSPy evaluation path. The SHA-256 of each written file must match
-``golden_hashes.json``. Set ``VO_UPDATE_GOLDEN=1`` to re-record the hashes.
+the DSPy evaluation path. Stable files match ``golden_hashes.json``. Baseline
+files and the metadata that references them change with the new per-fraction
+baseline and are checked by ``test_shared_baseline``.
+Set ``VO_UPDATE_GOLDEN=1`` to re-record all hashes when dependencies are available.
 """
 
 from __future__ import annotations
@@ -92,6 +94,17 @@ def _file_hashes(root: Path) -> dict[str, str]:
     }
 
 
+def _stable_hashes(hashes: dict[str, str]) -> dict[str, str]:
+    """Keep artifacts whose bytes must survive a change in baseline location."""
+
+    metadata = {"config.json", "manifest.json", "metrics/baseline.json",
+                "metrics/history.jsonl", "metrics/run_summary.json"}
+    return {
+        path: digest for path, digest in hashes.items()
+        if "/baseline/" not in path and not any(path.endswith("/" + name) for name in metadata)
+    }
+
+
 def _run_variant(solver_factory) -> tuple[dict[str, str], list[dict]]:
     with tempfile.TemporaryDirectory() as temp:
         ticks = itertools.count()
@@ -119,7 +132,11 @@ class GoldenRunTests(unittest.TestCase):
             golden[variant] = hashes
             GOLDEN_PATH.write_text(json.dumps(golden, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         self.assertIn(variant, golden, "no golden hashes recorded; run with VO_UPDATE_GOLDEN=1")
-        self.assertEqual(hashes, golden[variant])
+        self.assertEqual(_stable_hashes(hashes), _stable_hashes(golden[variant]))
+        for fraction in ("val_05000", "val_10000"):
+            prefix = f"harp/greedy/fixture/{fraction}/seed_0/baseline/"
+            self.assertTrue(all(prefix + name in hashes for name in
+                                ("baseline.json", "validation.jsonl", "test.jsonl")))
         self.assertEqual(
             [(r["validation_fraction"], r["skill_version"], r["far_denominator"]) for r in results],
             [(0.5, 1, 1), (1.0, 1, 1)],

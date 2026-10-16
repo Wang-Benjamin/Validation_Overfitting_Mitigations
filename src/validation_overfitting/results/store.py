@@ -35,6 +35,7 @@ class RunStore:
     Layout inside the run folder::
 
         config.json, manifest.json
+        baseline/{baseline.json,validation.jsonl,test.jsonl}
         metrics/baseline.json, metrics/history.jsonl
         skills/accepted/skill_VVV.md
         skills/candidates/epoch_EEE/candidate_CC.{md,json}

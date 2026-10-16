@@ -12,7 +12,8 @@ DATASET_NAMES = ("harp",)
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
 # error_grounded_v1: map-reduce error ledger plus sampled failed examples
-# (results_v3). v3: per-error tagging and targeted section edits (results_v4).
+# (results_v3). v3: per-error tagging and targeted section edits (results_v5
+# with per-fraction baselines; earlier runs remain in results_v4).
 PROPOSER_PROTOCOLS = ("error_grounded_v1", "v3")
 
 

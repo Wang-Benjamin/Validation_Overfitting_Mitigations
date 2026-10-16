@@ -1,8 +1,8 @@
-"""The shared baseline: the empty skill scored once per (dataset, method, model, seed).
+"""Empty-skill baseline artifacts for runs and full-split noise measurements.
 
-It answers the FULL validation split and the test split, so every validation
-fraction of that seed reads its baseline from the same answers, restricted to
-the fraction's selected questions. The folder holds ``validation.jsonl``,
+A training run scores only its selected validation questions and the full test
+split. Noise measurements still score the full validation split. The folder
+holds ``validation.jsonl``,
 ``test.jsonl`` (graded records), ``baseline.json`` (accuracies and file
 hashes) and, while unfinished, ``checkpoints/``.
 """
@@ -37,11 +37,11 @@ class SharedBaseline:
         return sum(bool(record["correct"]) for record in self.test) / len(self.test)
 
     def validation_accuracy(self, examples: Sequence[Example]) -> float:
-        """Accuracy on ``examples``, which must be part of the full validation split."""
+        """Accuracy on ``examples``, which must have been scored for this baseline."""
 
         missing = [example.id for example in examples if example.id not in self.validation]
         if missing:
-            raise ValueError(f"the shared baseline has no answer for {missing[:3]}")
+            raise ValueError(f"the baseline has no answer for {missing[:3]}")
         return sum(bool(self.validation[example.id]["correct"]) for example in examples) / len(examples)
 
     def reference(self, run_dir: Path) -> dict[str, str]:
@@ -61,22 +61,33 @@ def ensure_shared_baseline(
     solver: Any,
     model: str,
     seed: int,
+    validation_examples: Sequence[Example] | None = None,
 ) -> SharedBaseline:
-    """Score the empty skill on the full validation and test splits once; reuse it afterwards."""
+    """Score the empty skill on the chosen validation questions and full test split.
+
+    Omitting ``validation_examples`` retains the full-split baseline used by
+    noise measurements. Training runs pass their selected validation subset.
+    """
 
     directory = Path(directory)
     info_path = directory / "baseline.json"
-    validation_ids, test_ids = _ids_hash(bundle.validation), _ids_hash(bundle.test)
+    selected_validation = tuple(bundle.validation if validation_examples is None else validation_examples)
+    if not selected_validation:
+        raise ValueError("baseline validation subset must be nonempty")
+    allowed_ids = {example.id for example in bundle.validation}
+    if any(example.id not in allowed_ids for example in selected_validation):
+        raise ValueError("baseline validation subset contains questions outside the validation split")
+    validation_ids, test_ids = _ids_hash(selected_validation), _ids_hash(bundle.test)
     if not info_path.exists():
         checkpoint = StageCheckpoint(directory / "checkpoints")
         if checkpoint.files():
-            progress(f"shared baseline: resuming from checkpoint {', '.join(checkpoint.files())}")
+            progress(f"baseline: resuming from checkpoint {', '.join(checkpoint.files())}")
         progress(
-            f"shared baseline: scoring {len(bundle.validation)} validation and {len(bundle.test)} test "
+            f"baseline: scoring {len(selected_validation)} validation and {len(bundle.test)} test "
             "problems with an empty skill"
         )
         validation_accuracy, validation_records = evaluate_pass(
-            bundle.validation, solver=solver, skill="", answer_log=checkpoint.answers("validation")
+            selected_validation, solver=solver, skill="", answer_log=checkpoint.answers("validation")
         )
         test_accuracy, test_records = evaluate_pass(
             bundle.test, solver=solver, skill="", answer_log=checkpoint.answers("test")
@@ -98,7 +109,7 @@ def ensure_shared_baseline(
             "test_predictions_sha256": _sha256(files["test"]),
         })
         checkpoint.remove()
-        progress(f"shared baseline done: validation {validation_accuracy:.2%}, test {test_accuracy:.2%}")
+        progress(f"baseline done: validation {validation_accuracy:.2%}, test {test_accuracy:.2%}")
     info = json.loads(info_path.read_text(encoding="utf-8"))
     if (info["validation_ids_sha256"], info["test_ids_sha256"]) != (validation_ids, test_ids):
         raise ValueError(f"{directory} was scored on different splits than this run's")
@@ -114,7 +125,7 @@ def ensure_shared_baseline(
 
 
 def load_run_baseline(store: RunStore) -> SharedBaseline:
-    """The shared baseline a run used, as recorded in its history (path checked against the hash)."""
+    """The baseline a run used, as recorded in its history (path checked against the hash)."""
 
     event = next(row for row in store.load_history() if row.get("record_type") == "baseline")
     reference = event["shared_baseline"]
