@@ -4,10 +4,21 @@
 # scripts/server/runs.txt in tmux session `exp`. Anything already running is
 # left alone, so running it again when everything is up does nothing.
 # Usage: bash scripts/server/00_resume.sh
+#        bash scripts/server/00_resume.sh harp 0 0.25
+#        bash scripts/server/00_resume.sh harp 0 0.25 --extend-epochs 10
 #        DRY_RUN=1 bash scripts/server/00_resume.sh   # only print what it would do
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
+
+if [ "$#" -gt 0 ] && [ "$#" -lt 3 ]; then
+  echo "Usage: bash scripts/server/00_resume.sh [dataset seed validation_fraction [extra run arguments]]" >&2
+  exit 2
+fi
+if [ "$#" -eq 0 ] && [ ! -f "$RUNS_FILE" ]; then
+  echo "No resume list at $RUNS_FILE. Supply a dataset, seed and validation fraction, or create runs.txt." >&2
+  exit 2
+fi
 
 missing=()
 [ -x "$CONDA_HOME/bin/conda" ] || missing+=("Miniforge in $CONDA_HOME")
@@ -38,16 +49,34 @@ else
 fi
 
 started=0
-while read -r model dataset seed fraction extra; do
-  case "$model" in ''|'#'*) continue ;; esac
+resume_run() {
+  local model="$1" dataset="$2" seed="$3" fraction="$4" name
+  shift 4
+  if [ -z "$dataset" ] || [ -z "$seed" ] || [ -z "$fraction" ]; then
+    echo "Invalid resume entry: expected <model> <dataset> <seed> <validation_fraction>." >&2
+    return 2
+  fi
+  echo "Resume selection: model=$model dataset=$dataset seed=$seed validation_fraction=$fraction config=$CONFIG"
   name="$(run_window_name "$model" "$dataset" "$seed" "$fraction")"
   if run_is_alive "$name"; then
     echo "$name: already running"
-    continue
+    return 0
   fi
-  # shellcheck disable=SC2086
-  start_run "$model" "$dataset" "$seed" "$fraction" $extra
+  start_run "$model" "$dataset" "$seed" "$fraction" "$@"
   started=$((started + 1))
-done < "$RUNS_FILE"
+}
+
+if [ "$#" -gt 0 ]; then
+  dataset="$1" seed="$2" fraction="$3"
+  shift 3
+  resume_run "$MODEL_NAME" "$dataset" "$seed" "$fraction" "$@"
+else
+  echo "Reading resume selections from $RUNS_FILE"
+  while read -r model dataset seed fraction extra || [ -n "$model" ]; do
+    case "$model" in ''|'#'*) continue ;; esac
+    # shellcheck disable=SC2086
+    resume_run "$model" "$dataset" "$seed" "$fraction" $extra
+  done < "$RUNS_FILE"
+fi
 
 echo "Done: $started run(s) started. Watch: $TMUX_BIN attach -t exp   Progress: bash scripts/server/04_status.sh"

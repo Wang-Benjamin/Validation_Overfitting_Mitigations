@@ -4,7 +4,7 @@ This folder contains the full procedure for running the experiments on the unive
 
 | File | Purpose |
 |---|---|
-| `00_resume.sh` | **After a reset:** checks the environments, starts vLLM in tmux session `vllm`, waits for it, then (re)starts every run in `runs.txt` in tmux session `exp`. Does nothing if everything is already up; `DRY_RUN=1` only prints what it would do |
+| `00_resume.sh` | **After a reset:** checks the environments, starts vLLM in tmux session `vllm`, then restarts the runs in `runs.txt`. Supply `harp 0 0.25` to select that run directly. Does nothing for runs already up; `DRY_RUN=1` only prints what it would do |
 | `runs.txt` | The runs `00_resume.sh` restarts, one per line: `<model> <dataset> <seed> <fraction> [extra run arguments]` |
 | `01_setup.sh` | First-time install under `$HOME`: Miniforge with tmux (`~/miniforge3`), vLLM 0.11.0 (existing Conda prefix or `~/.conda/envs/vllm128`), the experiment code (`~/envs/vo`); then runs the tests |
 | `02_start_vllm.sh` | Starts Qwen3-4B with thinking disabled in tmux, waits until it is ready, and checks that thinking really is off |
@@ -48,11 +48,14 @@ git clone https://github.com/Wang-Benjamin/Validation_Overfitting_Mitigations.gi
 cd Validation_Overfitting_Mitigations
 bash scripts/server/01_setup.sh
 
-# List the runs to keep going in scripts/server/runs.txt, e.g. `qwen harp 0 1.0`.
+# List the runs to keep going in scripts/server/runs.txt, e.g. `qwen harp 0 0.25`.
 
 # After every reset (and the first time): start vLLM and every listed run.
 # The first start downloads the ~8 GB model into ~/.cache/huggingface.
 bash scripts/server/00_resume.sh
+
+# Or select one run directly, overriding runs.txt:
+bash scripts/server/00_resume.sh harp 0 0.25
 
 # Watch the runs: tmux attach -t exp   (detach with Ctrl+B, then D)
 # One extra run without listing it: bash scripts/server/03_run.sh harp 0 1.0
@@ -168,6 +171,8 @@ Each training run scores the empty skill on its selected validation subset and t
 `results_v5/<dataset>/dataset_info.json` records the dataset source and its SHA-256, the split sizes per level and subject, and the deduplication log; every seed shares it. Cross-run plots and `summary.csv` go to `results_v5/summary/`. Earlier output remains in `results_v4/` (v3 with a shared full-validation baseline), `results_v3/` (error_grounded_v1), and `results_v2/`.
 
 **Resuming:** every answer, summary step and candidate is checkpointed as soon as it exists. Running `00_resume.sh` (or the same `03_run.sh` command) again continues an unfinished epoch where it stopped: only unanswered questions are sent to the model, and saved candidates are reused rather than regenerated. The history is the same as for an uninterrupted run.
+
+**Selecting the validation fraction on resume:** `bash scripts/server/00_resume.sh harp 0 0.25` resumes only the Qwen/HARP/seed-0/25% run. With no arguments, `00_resume.sh` reads `scripts/server/runs.txt`, whose default entry is `qwen harp 0 0.25`. The YAML `validation_fractions` list specifies the available fractions; `runs.txt` selects which of those runs to restart. Starting a run with `03_run.sh` does not update `runs.txt`. Each selection is printed before launch, including its validation fraction.
 
 **Running longer:** `validation-overfitting run ... --extend-epochs N` lets finished runs continue to the configured epochs plus N. N is the total extension, so repeating the command (for example after a reset) adds nothing; `config.json` is unchanged and the extension is recorded in `metrics/history.jsonl`.
 
