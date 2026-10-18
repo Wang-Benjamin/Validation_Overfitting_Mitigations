@@ -1,5 +1,9 @@
 # Validation overfitting mitigations
 
+The separate Qwen3-8B condition is configured as `qwen3_8b_thinking` with
+thinking enabled. See the [8B launcher guide](scripts/server/QWEN3_8B_THINKING.md)
+for startup, resume commands, decoding settings and its distinct result paths.
+
 This project measures whether repeatedly selecting skill-document updates on the
 same validation examples improves validation accuracy without improving held-out
 test accuracy. Model weights are fixed. A training epoch is one inference pass

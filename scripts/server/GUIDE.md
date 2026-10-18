@@ -1,5 +1,9 @@
 # Running the experiments on the JupyterHub GPU server
 
+For the separate **Qwen3-8B thinking** condition, use the
+[dedicated launcher and guide](QWEN3_8B_THINKING.md). Its model name is
+`qwen3_8b_thinking`; the commands below retain the existing Qwen3-4B setup.
+
 This folder contains the full procedure for running the experiments on the university JupyterHub GPU server. The server **resets about every 24 hours** and wipes the system folders, including `/opt/conda`. Everything these scripts install lives under `$HOME`, so after a reset one command brings the model and every run back. Each script is safe to run again.
 
 | File | Purpose |

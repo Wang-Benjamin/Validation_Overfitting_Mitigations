@@ -18,6 +18,13 @@ models:
     api_base: http://localhost:8000/v1
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
+  - name: qwen3_8b_thinking
+    model: openai/Qwen/Qwen3-8B
+    api_base: http://localhost:8001/v1
+    api_base_env: QWEN3_8B_API_BASE
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
 
 datasets:
   - name: harp

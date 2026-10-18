@@ -1,4 +1,4 @@
-# Replace the three model identifiers and endpoint environment variables with
+# Replace model identifiers and endpoint environment variables with
 # the exact checkpoints used in your experiment. No API keys are stored here.
 models:
   - name: llama
@@ -15,6 +15,15 @@ models:
     api_base: http://localhost:8000/v1
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
+  - name: qwen3_8b_thinking
+    model: openai/Qwen/Qwen3-8B
+    api_base: http://localhost:8001/v1
+    api_base_env: QWEN3_8B_API_BASE
+    # Dedicated launcher: scripts/server/qwen3_8b_thinking.sh
+    # Thinking and final output share this budget; Qwen recommends sampling.
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
 
 datasets:
   - name: harp
