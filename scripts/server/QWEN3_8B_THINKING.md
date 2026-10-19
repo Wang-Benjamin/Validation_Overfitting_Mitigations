@@ -83,6 +83,28 @@ These controls follow [vLLM's memory guidance](https://docs.vllm.ai/en/v0.11.0/c
 The FP8 cache and scale calculation follow the
 [vLLM cache documentation](https://docs.vllm.ai/en/v0.11.0/features/quantization/quantized_kvcache.html).
 
+### vLLM 0.11.0 FP8 compatibility
+
+The FP8 startup log showed successful weight loading (8.8011 GiB), followed by
+`AttributeError: 'NoneType' object has no attribute 'enable_kv_scales_calculation'`
+during the dummy profiling pass. This matches
+[upstream issue #21640 and its fix](https://github.com/vllm-project/vllm/pull/25513).
+Simply skipping the `None` case is insufficient: real V1 batches use per-layer
+metadata dictionaries, which also lack that legacy attribute.
+
+The FP8 launcher selects `qwen3_8b_fp8_worker.Qwen3FP8Worker` through vLLM's
+`--worker-cls` option and explicitly supplies its import path to the spawned
+GPU worker. The compatibility code skips scale calculation for dummy passes
+and calculates Q/K/V scales once on the first real prefill, before delegating
+attention to vLLM. It keeps `--calculate-kv-scales` enabled, instead of silently
+using uncalibrated scales of 1.0.
+
+The guard is scoped to this model, vLLM 0.11.0, FP8 E4M3 cache and eager mode.
+It changes the FP8 worker process only; the installed vLLM package, BF16 worker,
+4B model and training implementation are unchanged. Recheck the upstream fix
+before upgrading vLLM. After updating the checkout, rerun the same FP8 launcher;
+no package reinstall is required for this compatibility fix.
+
 The preflight reads CUDA's visible allocation, including MIG limits, before
 loading weights. It rejects an occupied slice or a budget below the weight/cache
 lower bound. FP8 is selected explicitly through its own launcher, never as an

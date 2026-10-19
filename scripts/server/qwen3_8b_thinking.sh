@@ -116,6 +116,10 @@ ensure_server() {
     echo "Missing vLLM, its Python, tmux, thinking template or preflight script. Update the checkout and run scripts/server/01_setup.sh first." >&2
     exit 1
   fi
+  if [ "$PRECISION" = fp8 ] && [ ! -f "$REPO/scripts/server/qwen3_8b_fp8_worker.py" ]; then
+    echo "Missing the Qwen3 FP8 compatibility worker. Update the checkout before starting the server." >&2
+    exit 1
+  fi
   mkdir -p "$LOG_DIR"
   local log_start=0
   if ! tmux_has_session "$VLLM_SESSION"; then
@@ -141,7 +145,11 @@ ensure_server() {
     if [ "$PRECISION" = fp8 ]; then
       # Load the prequantized checkpoint directly: online quantization first
       # loads BF16 weights and would reproduce the 16 GiB startup failure.
-      server_args+=(--quantization fp8 --calculate-kv-scales)
+      server_args+=(--quantization fp8 --calculate-kv-scales \
+        --worker-cls qwen3_8b_fp8_worker.Qwen3FP8Worker)
+      # The engine is spawned separately. Select the compatibility worker there
+      # and pass its import path explicitly through the existing tmux server.
+      server_args=(env "PYTHONPATH=$REPO/scripts/server${PYTHONPATH:+:$PYTHONPATH}" "${server_args[@]}")
     fi
     # An existing tmux server may have inherited a different GPU selection.
     if [ "${CUDA_VISIBLE_DEVICES+x}" = x ]; then

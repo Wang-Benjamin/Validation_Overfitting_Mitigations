@@ -94,7 +94,7 @@ class LauncherTests(unittest.TestCase):
             server = root / "scripts" / "server"
             server.mkdir(parents=True)
             for name in ("common.sh", "qwen3_8b_thinking.sh", "qwen3_8b_fp8_thinking.sh",
-                         "qwen3_8b_preflight.py", "runs_qwen3_8b_thinking.txt",
+                         "qwen3_8b_preflight.py", "qwen3_8b_fp8_worker.py", "runs_qwen3_8b_thinking.txt",
                          "runs_qwen3_8b_fp8_thinking.txt", "runs.txt"):
                 shutil.copyfile(SERVER / name, server / name)
             templates = root / "configs" / "templates"
@@ -193,6 +193,7 @@ else:
             self.assertIn(expected, result.stdout)
         self.assertNotIn("Qwen/Qwen3-4B", result.stdout)
         self.assertNotIn("qwen3_no_think.jinja", result.stdout)
+        self.assertNotIn("--worker-cls", result.stdout)
 
     def test_default_resume_uses_dedicated_8b_list(self):
         result, _ = self.invoke("resume")
@@ -225,6 +226,7 @@ else:
         for expected in ("serve Qwen/Qwen3-8B-FP8", "--port 8002", "--quantization fp8",
                          "--revision 220b46e3b2180893580a4454f21f22d3ebb187d3",
                          "--kv-cache-dtype fp8_e4m3", "--calculate-kv-scales", "--enforce-eager",
+                         "--worker-cls qwen3_8b_fp8_worker.Qwen3FP8Worker", "PYTHONPATH=",
                          "--cpu-offload-gb 0", "--swap-space 0", "--max-num-seqs 1",
                          "--max-model-len 40960", "--reasoning-parser qwen3",
                          "QWEN3_8B_FP8_API_BASE=http://localhost:8002/v1",
