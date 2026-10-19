@@ -25,6 +25,13 @@ models:
     solver_temperature: 0.6
     proposer_temperature: 0.6
     max_tokens: 32768
+  - name: qwen3_8b_fp8_thinking
+    model: openai/Qwen/Qwen3-8B-FP8
+    api_base: http://localhost:8002/v1
+    api_base_env: QWEN3_8B_FP8_API_BASE
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
 
 datasets:
   - name: harp

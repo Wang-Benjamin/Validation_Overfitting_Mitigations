@@ -1,8 +1,9 @@
 # Validation overfitting mitigations
 
-The separate Qwen3-8B condition is configured as `qwen3_8b_thinking` with
-thinking enabled. See the [8B launcher guide](scripts/server/QWEN3_8B_THINKING.md)
-for startup, resume commands, decoding settings and its distinct result paths.
+Qwen3-8B thinking has separate BF16 (`qwen3_8b_thinking`) and GPU-only FP8
+(`qwen3_8b_fp8_thinking`) conditions. Use the FP8 launcher for the 16 GiB H200
+MIG allocation. See the [8B launcher guide](scripts/server/QWEN3_8B_THINKING.md)
+for commands, memory settings and distinct result paths.
 
 This project measures whether repeatedly selecting skill-document updates on the
 same validation examples improves validation accuracy without improving held-out
