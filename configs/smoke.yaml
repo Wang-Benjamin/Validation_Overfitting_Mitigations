@@ -1,0 +1,66 @@
+# Quick end-to-end check of proposer protocol v3: HARP, the same models as
+# experiment.yaml, three epochs on 200 training problems each. Run only the
+# 0.25 validation subset, e.g.
+#   validation-overfitting run --config configs/smoke.yaml --model qwen --validation-fraction 0.25
+# (validation_fractions must include 1.0; the filter picks 0.25.)
+models:
+  - name: llama
+    model: openai/Meta-Llama-3-8B
+    api_base: https://api.openai.com/v1
+    api_base_env: LLAMA_API_BASE
+    # api_key_env: LLAMA_API_KEY  # enable for an authenticated endpoint
+  - name: deepseek
+    model: openai/DeepSeek-V2-Lite
+    api_base_env: DEEPSEEK_API_BASE
+    # api_key_env: DEEPSEEK_API_KEY
+  - name: qwen
+    model: openai/Qwen/Qwen3-4B
+    api_base: http://localhost:8000/v1
+    api_base_env: QWEN_API_BASE
+    # api_key_env: QWEN_API_KEY
+  - name: qwen3_8b_thinking
+    model: openai/Qwen/Qwen3-8B
+    api_base: http://localhost:8001/v1
+    api_base_env: QWEN3_8B_API_BASE
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
+  - name: qwen3_8b_fp8_thinking
+    model: openai/Qwen/Qwen3-8B-FP8
+    api_base: http://localhost:8002/v1
+    api_base_env: QWEN3_8B_FP8_API_BASE
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
+
+datasets:
+  - name: harp
+    source_url: https://raw.githubusercontent.com/aadityasingh/HARP/dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2/HARP_raw.jsonl.zip
+    sha256: f1baeebd14997a9b55f068a2a28ad28230d871d7b540c4ec45fc249886f49614
+    split: stratified_70_15_15
+    stratify_by: [level, subject]
+    split_seed: 0
+
+epochs: 3
+seeds: [0]
+validation_fractions: [0.25, 1.0]
+candidate_count: 4
+proposer_protocol: v3
+output_dir: runs_smoke_v3_subset_baseline
+max_feedback_chars: 24000
+summary_mode: error_tagging
+error_types: configs/error_types.yaml
+# Which candidate replaces the skill: greedy (strictly better on validation) or
+# threshold with min_gain (e.g. 0.01). The rule names the <method> results folder
+# (greedy, threshold_0p01, ...).
+acceptance:
+  rule: greedy
+# Every candidate is also scored on this many test questions (fixed by split_seed,
+# stratified by level), recorded for analysis and never used for selection.
+# 0 disables; all = the whole test split.
+candidate_test_examples: 300
+proposer:
+  # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
+  min_candidate_chars: 200
+train_examples: 200
+train_sampling: per_epoch

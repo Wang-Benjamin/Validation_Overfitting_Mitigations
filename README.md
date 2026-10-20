@@ -1,5 +1,10 @@
 # Validation overfitting mitigations
 
+Qwen3-8B thinking has separate BF16 (`qwen3_8b_thinking`) and GPU-only FP8
+(`qwen3_8b_fp8_thinking`) conditions. Use the FP8 launcher for the 16 GiB H200
+MIG allocation. See the [8B launcher guide](scripts/server/QWEN3_8B_THINKING.md)
+for commands, memory settings and distinct result paths.
+
 This project measures whether repeatedly selecting skill-document updates on the
 same validation examples improves validation accuracy without improving held-out
 test accuracy. Model weights are fixed. A training epoch is one inference pass
@@ -17,6 +22,17 @@ of complete replacement skill documents. Every candidate is evaluated on the
 same fixed validation subset. A candidate replaces the incumbent only when its
 validation accuracy is strictly higher. The test set is evaluated at baseline
 and after accepted changes; its results never enter proposal or selection prompts.
+Each run's empty-skill baseline scores only that run's selected validation
+subset, plus the full test set.
+
+The current error-grounded proposer summarizes training failures as an evidence
+ledger with counts and record IDs, then gives each candidate a different failed
+training example to inspect. Candidates are asked for a transferable
+trigger/action/check rule. Prior candidate texts are used to regenerate exact
+repeats and minor rewrites before validation scoring; prior validation and test
+scores are not supplied to the proposer. The writer's training-only dossier is
+saved in `train/epoch_NNN_error_evidence.jsonl`. This protocol is tagged
+`error_grounded_v1` and uses `results_v3` to keep older runs separate.
 
 The default design uses 10 epochs, seeds 0–2, four candidates per epoch, and
 nested 25%, 50%, and 100% validation subsets. Accuracy is the fraction of

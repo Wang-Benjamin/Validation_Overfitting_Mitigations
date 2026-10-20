@@ -9,8 +9,6 @@ description = "Reproducible skill-document experiments for adaptive validation r
 requires-python = ">=3.10,<3.15"
 dependencies = [
   "dspy==3.4.0",
-  "datasets>=5.0,<6",
-  "huggingface-hub>=0.30",
   "math-verify[antlr4_13_2]>=0.8",
   "matplotlib>=3.8",
   "numpy>=1.26",
@@ -19,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]
+# sympy's lark LaTeX backend for the offline HARP reference-checker cross-check.
+crosscheck = ["lark>=1.1"]
 
 [project.scripts]
 validation-overfitting = "validation_overfitting.cli:main"
@@ -28,4 +28,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]

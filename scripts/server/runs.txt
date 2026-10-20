@@ -1,0 +1,5 @@
+# Runs that 00_resume.sh (re)starts after a reset, one per line:
+#   <model> <dataset> <seed> <validation_fraction> [extra `run` arguments]
+# A run that already finished stops right away. Lines starting with # are ignored.
+# This list selects runs independently of the allowed validation_fractions in YAML.
+qwen harp 0 0.25

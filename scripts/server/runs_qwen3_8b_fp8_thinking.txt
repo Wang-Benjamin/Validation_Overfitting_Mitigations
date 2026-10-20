@@ -1,0 +1,2 @@
+# model dataset seed validation_fraction [extra run arguments]
+qwen3_8b_fp8_thinking harp 0 0.25

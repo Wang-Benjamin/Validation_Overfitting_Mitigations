@@ -1,4 +1,4 @@
-# Replace the three model identifiers and endpoint environment variables with
+# Replace model identifiers and endpoint environment variables with
 # the exact checkpoints used in your experiment. No API keys are stored here.
 models:
   - name: llama
@@ -15,25 +15,61 @@ models:
     api_base: http://localhost:8000/v1
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
+  - name: qwen3_8b_thinking
+    model: openai/Qwen/Qwen3-8B
+    api_base: http://localhost:8001/v1
+    api_base_env: QWEN3_8B_API_BASE
+    # Dedicated launcher: scripts/server/qwen3_8b_thinking.sh
+    # Thinking and final output share this budget; Qwen recommends sampling.
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
+  - name: qwen3_8b_fp8_thinking
+    model: openai/Qwen/Qwen3-8B-FP8
+    api_base: http://localhost:8002/v1
+    api_base_env: QWEN3_8B_FP8_API_BASE
+    # GPU-only FP8 weights and KV cache; separate from the BF16 8B condition.
+    # Launcher: scripts/server/qwen3_8b_fp8_thinking.sh
+    solver_temperature: 0.6
+    proposer_temperature: 0.6
+    max_tokens: 32768
 
 datasets:
-  - name: math
-    math_validation_fraction: 0.15
-  - name: bigcodebench
-    bigcode_version: v0.1.4
-    # Supply a pinned, reviewed Docker image or image digest before code runs.
-    code_grader_image: null
-    code_grader_timeout_seconds: 7200
-    code_grader_parallel: 4
-    code_grader_memory: 16g
-    code_grader_cpus: 4
-  - name: mmlu_pro
+  - name: harp
+    # HARP_raw.jsonl.zip at a pinned commit; downloaded once into
+    # ~/.cache/validation_overfitting/ and verified against sha256.
+    source_url: https://raw.githubusercontent.com/aadityasingh/HARP/dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2/HARP_raw.jsonl.zip
+    sha256: f1baeebd14997a9b55f068a2a28ad28230d871d7b540c4ec45fc249886f49614
+    split: stratified_70_15_15
+    stratify_by: [level, subject]
+    # The test split depends only on split_seed; train/validation follow each run seed.
+    split_seed: 0
 
-epochs: 20
+epochs: 10
 seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
-output_dir: runs_train1000
+# Proposer protocol v3 (per-error tagging, one targeted section per candidate).
+# results_v4 holds the earlier v3 runs with a full-validation shared baseline.
+# A new directory keeps the selected-validation baseline protocol separate.
+proposer_protocol: v3
+output_dir: results_v5
 max_feedback_chars: 24000
+# error_tagging: tag every wrong training answer (required by proposer_protocol v3).
+# error_grounded_v1 uses map_reduce or rolling.
+summary_mode: error_tagging
+error_types: configs/error_types.yaml
+# Which candidate replaces the skill: greedy (strictly better on validation) or
+# threshold with min_gain (e.g. 0.01). The rule names the <method> results folder
+# (greedy, threshold_0p01, ...).
+acceptance:
+  rule: greedy
+# Every candidate is also scored on this many test questions (fixed by split_seed,
+# stratified by level), recorded for analysis and never used for selection.
+# 0 disables; all = the whole test split.
+candidate_test_examples: 300
+proposer:
+  # A candidate skill shorter than this is rejected and regenerated (like a duplicate).
+  min_candidate_chars: 200
 train_examples: 1000
 train_sampling: per_epoch

@@ -1,0 +1,3 @@
+# Dedicated resume list for qwen3_8b_thinking.sh; the 4B runs.txt is independent.
+# <model> <dataset> <seed> <validation_fraction> [extra run arguments]
+qwen3_8b_thinking harp 0 0.25

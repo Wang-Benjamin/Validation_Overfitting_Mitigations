@@ -1,0 +1,300 @@
+"""Integration checks for the experiment's selection and leakage boundaries."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+from fakes import FakeProposer, FakeSolver, _example
+from validation_overfitting.config import DatasetConfig, ExperimentConfig, ModelConfig
+from validation_overfitting.datasets.base import DatasetBundle
+from validation_overfitting.datasets.splits import training_subset, validation_subset
+from validation_overfitting.optimization.loop import RunSpec, run_experiment
+from validation_overfitting.pipeline import estimate_configured, run_configured
+from validation_overfitting.results.store import RunStore
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.bundle = DatasetBundle(
+            name="harp",
+            train=(_example("train", 0), _example("train", 1)),
+            validation=(_example("validation", 0), _example("validation", 1)),
+            test=(_example("test", 0), _example("test", 1)),
+            revision="fixture",
+            seed=0,
+        )
+
+    def test_nested_validation_subsets(self) -> None:
+        examples = tuple(_example("validation", index) for index in range(20))
+        small = validation_subset(examples, 0.25, 7)
+        medium = validation_subset(examples, 0.5, 7)
+        full = validation_subset(examples, 1.0, 7)
+        self.assertEqual((len(small), len(medium), len(full)), (5, 10, 20))
+        self.assertEqual(small, medium[:5])
+        self.assertEqual(medium, full[:10])
+
+    def test_training_subset_modes(self) -> None:
+        pool = tuple(_example("train", index) for index in range(50))
+        self.assertEqual(training_subset(pool, None, seed=3, epoch=1), pool)
+        self.assertEqual(training_subset(pool, 50, seed=3, epoch=1), pool)
+        fixed_1 = training_subset(pool, 10, seed=3, epoch=1)
+        fixed_2 = training_subset(pool, 10, seed=3, epoch=2)
+        self.assertEqual(len(fixed_1), 10)
+        self.assertEqual(len({ex.id for ex in fixed_1}), 10)
+        self.assertEqual(fixed_1, fixed_2)
+        self.assertEqual(fixed_1, training_subset(tuple(reversed(pool)), 10, seed=3, epoch=7))
+        self.assertNotEqual(fixed_1, training_subset(pool, 10, seed=4, epoch=1))
+        per_1 = training_subset(pool, 10, seed=3, epoch=1, mode="per_epoch")
+        per_2 = training_subset(pool, 10, seed=3, epoch=2, mode="per_epoch")
+        self.assertEqual(per_1, training_subset(pool, 10, seed=3, epoch=1, mode="per_epoch"))
+        self.assertNotEqual(per_1, per_2)
+        with self.assertRaises(ValueError):
+            training_subset(pool, 10, seed=3, epoch=1, mode="sometimes")
+
+    def test_sampled_training_split_feeds_only_the_sample(self) -> None:
+        bundle = DatasetBundle(
+            name="harp",
+            train=tuple(_example("train", index) for index in range(6)),
+            validation=self.bundle.validation,
+            test=self.bundle.test,
+            revision="fixture",
+            seed=0,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            solver = FakeSolver()
+            proposer = FakeProposer()
+            spec = RunSpec(
+                model="fixture", dataset="harp", seed=0, validation_fraction=1.0,
+                epochs=2, candidate_count=2, train_examples=2, train_sampling="per_epoch",
+            )
+            run_experiment(bundle, solver=solver, proposer=proposer, store=store, spec=spec)
+            self.assertEqual([len(batch) for batch in proposer.calls], [2, 2])
+            train_tasks = [task for task, _, _ in solver.calls if task.startswith("train")]
+            self.assertEqual(len(train_tasks), 4)
+            expected = [
+                training_subset(bundle.train, 2, seed=0, epoch=epoch, mode="per_epoch")
+                for epoch in (1, 2)
+            ]
+            self.assertEqual(
+                [[record["id"] for record in batch] for batch in proposer.calls],
+                [[example.id for example in sample] for sample in expected],
+            )
+            self.assertEqual(
+                store.load_manifest()["train_sampling"],
+                {"examples_per_epoch": 2, "mode": "per_epoch", "pool_size": 6},
+            )
+            epochs = [event for event in store.load_history() if event["record_type"] == "epoch"]
+            self.assertEqual([event["train_size"] for event in epochs], [2, 2])
+
+    def test_full_split_runs_keep_their_manifest_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            spec = RunSpec(model="fixture", dataset="harp", seed=0, validation_fraction=1.0,
+                           epochs=1, candidate_count=2)
+            run_experiment(self.bundle, solver=FakeSolver(), proposer=FakeProposer(), store=store, spec=spec)
+            self.assertNotIn("train_sampling", store.load_manifest())
+            epoch = [e for e in store.load_history() if e["record_type"] == "epoch"][0]
+            self.assertNotIn("train_size", epoch)
+
+    def test_train_examples_config_validation(self) -> None:
+        models = (ModelConfig(name="m", model="openai/m", api_base="http://x"),)
+        datasets = (DatasetConfig(name="harp"),)
+        ExperimentConfig(models=models, datasets=datasets, train_examples=1000, train_sampling="per_epoch")
+        for bad in (0, -5, True, 2.5):
+            with self.assertRaises(ValueError):
+                ExperimentConfig(models=models, datasets=datasets, train_examples=bad)
+        with self.assertRaises(ValueError):
+            ExperimentConfig(models=models, datasets=datasets, train_sampling="random")
+
+    def test_acceptance_far_and_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            solver = FakeSolver()
+            proposer = FakeProposer()
+            spec = RunSpec(
+                model="fixture", dataset="harp", seed=0,
+                validation_fraction=1.0, epochs=2, candidate_count=2,
+            )
+            result = run_experiment(
+                self.bundle, solver=solver, proposer=proposer, store=store, spec=spec
+            )
+            epochs = [event for event in store.load_history() if event["record_type"] == "epoch"]
+            self.assertEqual(len(epochs), 2)
+            self.assertEqual([event["accepted"] for event in epochs], [True, False])
+            self.assertEqual([event["test_evaluated"] for event in epochs], [True, False])
+            self.assertEqual(result["validation_accuracy"], 1.0)
+            self.assertEqual(result["test_accuracy"], 0.5)
+            self.assertEqual((result["far_numerator"], result["far_denominator"]), (1, 1))
+            self.assertEqual(result["far_rate"], 1.0)
+            self.assertEqual(store.load_skill(1), "improved")
+            self.assertTrue(all(record["id"].startswith("train") for batch in proposer.calls for record in batch))
+            self.assertEqual(len(store.load_predictions("test", 1)), 2)
+            self.assertEqual(store.load_predictions("test", 2), [])
+
+            previous_calls = len(solver.calls)
+            resumed = run_experiment(
+                self.bundle, solver=solver, proposer=proposer, store=store, spec=spec
+            )
+            self.assertEqual(len(solver.calls), previous_calls)
+            self.assertEqual(resumed, result)
+            self.assertEqual(len([e for e in store.load_history() if e["record_type"] == "epoch"]), 2)
+
+    def test_no_acceptance_has_undefined_far(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(temp)
+            solver = FakeSolver()
+
+            class NoGainProposer:
+                def propose(self, skill, records, count, domain):
+                    return ["worse"]
+
+            result = run_experiment(
+                self.bundle,
+                solver=solver,
+                proposer=NoGainProposer(),
+                store=store,
+                spec=RunSpec(
+                    model="fixture", dataset="harp", seed=0,
+                    validation_fraction=1.0, epochs=1, candidate_count=1,
+                ),
+            )
+            self.assertIsNone(result["far_rate"])
+            self.assertEqual(result["skill_version"], 0)
+
+    def test_configured_cli_orchestration_uses_one_dataset(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            config = ExperimentConfig(
+                models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+                datasets=(DatasetConfig(name="harp"),),
+                epochs=1,
+                seeds=(0,),
+                validation_fractions=(1.0,),
+                candidate_count=2,
+                output_dir=temp,
+            )
+            with (
+                patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle),
+                patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
+                patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: FakeSolver()),
+                patch("validation_overfitting.pipeline.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
+            ):
+                results = run_configured(config, plot=False)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["dataset"], "harp")
+            store = RunStore(results[0]["run_dir"])
+            self.assertEqual(store.last_completed_epoch(), 1)
+            self.assertEqual(store.load_manifest()["dataset"], "harp")
+
+    def test_cli_records_training_sample_and_keeps_existing_runs_resumable(self) -> None:
+        bundle = DatasetBundle(
+            name="harp",
+            train=tuple(_example("train", index) for index in range(6)),
+            validation=self.bundle.validation,
+            test=self.bundle.test,
+            revision="fixture",
+            seed=0,
+        )
+        patches = (
+            patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=bundle),
+            patch("validation_overfitting.pipeline.make_dspy_lm", return_value=object()),
+            patch("validation_overfitting.pipeline.Solver", side_effect=lambda **kwargs: FakeSolver()),
+            patch("validation_overfitting.pipeline.SkillProposer", side_effect=lambda **kwargs: FakeProposer()),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            def config(**extra):
+                return ExperimentConfig(
+                    models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+                    datasets=(DatasetConfig(name="harp"),),
+                    epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
+                    output_dir=temp, **extra,
+                )
+            with patches[0], patches[1], patches[2], patches[3]:
+                full = run_configured(config(), plot=False)
+                # Same run directory again with sampling on must be refused, not mixed.
+                with self.assertRaisesRegex(ValueError, "Existing artifact differs"):
+                    run_configured(config(train_examples=2), plot=False)
+                saved = RunStore(full[0]["run_dir"]).load_config()
+                self.assertNotIn("train_examples", saved)
+                estimate = estimate_configured(config(train_examples=2))
+            self.assertEqual(estimate["runs"][0]["train_size"], 2)
+            self.assertEqual(estimate["runs"][0]["train_pool_size"], 6)
+
+        with tempfile.TemporaryDirectory() as temp:
+            sampled_config = ExperimentConfig(
+                models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+                datasets=(DatasetConfig(name="harp"),),
+                epochs=1, seeds=(0,), validation_fractions=(1.0,), candidate_count=2,
+                output_dir=temp, train_examples=2,
+            )
+            with patches[0], patches[1], patches[2], patches[3]:
+                sampled = run_configured(sampled_config, plot=False)
+            saved = RunStore(sampled[0]["run_dir"]).load_config()
+            self.assertEqual((saved["train_examples"], saved["train_sampling"]), (2, "fixed"))
+
+    def test_estimate_counts_solver_calls_without_model(self) -> None:
+        config = ExperimentConfig(
+            models=(ModelConfig(name="fixture", model="openai/fake", api_base="http://fake"),),
+            datasets=(DatasetConfig(name="harp"),),
+            epochs=2,
+            seeds=(0,),
+            validation_fractions=(0.5, 1.0),
+            candidate_count=2,
+        )
+        with patch("validation_overfitting.pipeline.load_dataset_bundle", return_value=self.bundle):
+            estimate = estimate_configured(config)
+        self.assertEqual(estimate["total_runs"], 2)
+        # Each fraction gets its own validation baseline (one or two questions)
+        # and the full two-question test baseline. The candidate test subset
+        # covers both test questions, so acceptance adds no more test calls.
+        self.assertEqual(estimate["run_baselines"], [
+            {"model": "fixture", "dataset": "harp", "seed": 0,
+             "validation_fraction": 0.5, "solver_calls": 3},
+            {"model": "fixture", "dataset": "harp", "seed": 0,
+             "validation_fraction": 1.0, "solver_calls": 4},
+        ])
+        self.assertEqual(estimate["runs"][0]["candidate_test_subset_size"], 2)
+        self.assertEqual(estimate["total_solver_calls_minimum"], 3 + 2 * (2 + 2 * (1 + 2)) + 4 + 2 * (2 + 2 * (2 + 2)))
+        self.assertEqual(estimate["total_solver_calls_if_every_update_accepted"], estimate["total_solver_calls_minimum"])
+
+    def test_resume_after_baseline_artifact_without_history_event(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(temp)
+            solver = FakeSolver()
+            spec = RunSpec(
+                model="fixture", dataset="harp", seed=0,
+                validation_fraction=1.0, epochs=1, candidate_count=1,
+            )
+
+            class NoGainProposer:
+                def propose(self, skill, records, count, domain):
+                    return ["worse"]
+
+            append_event = store.append_event
+
+            def fail_baseline(record):
+                if record["record_type"] == "baseline":
+                    raise RuntimeError("simulated interruption")
+                return append_event(record)
+
+            store.append_event = fail_baseline
+            with self.assertRaisesRegex(RuntimeError, "simulated interruption"):
+                run_experiment(
+                    self.bundle, solver=solver, proposer=NoGainProposer(),
+                    store=store, spec=spec,
+                )
+            self.assertEqual(len(solver.calls), 4)
+            store.append_event = append_event
+            run_experiment(
+                self.bundle, solver=solver, proposer=NoGainProposer(),
+                store=store, spec=spec,
+            )
+            self.assertEqual(len(solver.calls), 4 + 2 + 2)
+            self.assertEqual(store.last_completed_epoch(), 1)
+
+if __name__ == "__main__":
+    unittest.main()

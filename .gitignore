@@ -7,3 +7,41 @@ __pycache__/
 build/
 dist/
 runs/
+
+# Logs and local outputs. In results/, only summary/ and each dataset's
+# dataset_info.json stay tracked.
+logs/*
+!logs/.gitkeep
+results/*
+!results/*/
+results/*/*
+!results/*/dataset_info.json
+!results/summary/**
+results_v2/*
+!results_v2/*/
+results_v2/*/*
+!results_v2/*/dataset_info.json
+!results_v2/summary/**
+results_v3/*
+!results_v3/*/
+results_v3/*/*
+!results_v3/*/dataset_info.json
+!results_v3/summary/**
+results_v4/*
+!results_v4/*/
+results_v4/*/*
+!results_v4/*/dataset_info.json
+!results_v4/summary/**
+results_v5/*
+!results_v5/*/
+results_v5/*/*
+!results_v5/*/dataset_info.json
+!results_v5/summary/**
+pilots/
+runs_smoke/
+runs_smoke_v3/
+runs_smoke_v3_subset_baseline/
+*.tgz
+
+# IDE settings
+.idea/

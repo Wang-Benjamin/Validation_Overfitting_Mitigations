@@ -1,0 +1,22 @@
+# Placebo skills for the selection control (`validation-overfitting noise --placebo`).
+# Each gives format-only advice with no math content, so none should truly
+# help or hurt; picking the best of them on a validation subset measures the
+# winner's-curse effect of selecting 1 of 4 on that validation size.
+# Changing a text changes the measurement: use a new output_dir afterwards.
+skills:
+  - name: steps
+    text: >-
+      Read the whole task before answering. Write your reasoning as short,
+      numbered steps, then give the final answer exactly in the requested format.
+  - name: tidy
+    text: >-
+      Keep the work tidy: state what is given, put each step on its own line,
+      and put only the final answer inside the box at the end.
+  - name: restate
+    text: >-
+      Before answering, restate the question in one sentence. When you finish,
+      check that the final answer appears once, in the requested format.
+  - name: concise
+    text: >-
+      Use plain, concise language and avoid unnecessary commentary. End with a
+      single line that contains only the final answer in the requested format.

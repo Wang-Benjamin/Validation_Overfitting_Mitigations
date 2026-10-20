@@ -8,8 +8,13 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("math", "bigcodebench", "mmlu_pro")
+DATASET_NAMES = ("harp",)
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
+SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
+# error_grounded_v1: map-reduce error ledger plus sampled failed examples
+# (results_v3). v3: per-error tagging and targeted section edits (results_v5
+# with per-fraction baselines; earlier runs remain in results_v4).
+PROPOSER_PROTOCOLS = ("error_grounded_v1", "v3")
 
 
 @dataclass(frozen=True)
@@ -62,22 +67,61 @@ class ModelConfig:
 @dataclass(frozen=True)
 class DatasetConfig:
     name: str
-    revision: str | None = None
-    bigcode_version: str = "v0.1.4"
-    math_validation_fraction: float = 0.15
-    code_grader_image: str | None = None
-    code_grader_timeout_seconds: int = 7200
-    code_grader_parallel: int = 4
-    code_grader_memory: str = "16g"
-    code_grader_cpus: int = 4
+    # Pinned source (None for the built-in pin) and split settings.
+    source_url: str | None = None
+    sha256: str | None = None
+    split: str | None = None
+    stratify_by: tuple[str, ...] | None = None
+    split_seed: int = 0
 
     def __post_init__(self) -> None:
         if self.name not in DATASET_NAMES:
             raise ValueError(f"Unknown dataset name: {self.name}")
-        if not 0 < self.math_validation_fraction < 1:
-            raise ValueError("math_validation_fraction must be in (0, 1)")
-        if min(self.code_grader_timeout_seconds, self.code_grader_parallel, self.code_grader_cpus) < 1:
-            raise ValueError("BigCodeBench grader resource limits must be positive")
+        if self.stratify_by is not None and not isinstance(self.stratify_by, tuple):
+            object.__setattr__(self, "stratify_by", tuple(self.stratify_by))
+        if isinstance(self.split_seed, bool) or not isinstance(self.split_seed, int):
+            raise ValueError("split_seed must be an integer")
+        if (self.source_url is None) != (self.sha256 is None):
+            raise ValueError("HARP needs both source_url and sha256, or neither for the built-in pin")
+        if self.split not in (None, "stratified_70_15_15"):
+            raise ValueError("HARP supports only split: stratified_70_15_15")
+        if self.stratify_by not in (None, ("level", "subject")):
+            raise ValueError("HARP supports only stratify_by: [level, subject]")
+
+    def loader_options(self) -> dict[str, Any]:
+        """Keyword options for ``load_dataset_bundle`` besides name and seed."""
+
+        options: dict[str, Any] = {"split_seed": self.split_seed}
+        if self.source_url is not None:
+            options.update(source_url=self.source_url, sha256=self.sha256)
+        return options
+
+
+@dataclass(frozen=True)
+class ProposerConfig:
+    # A candidate shorter than this is rejected and regenerated like a duplicate.
+    min_candidate_chars: int = 200
+
+    def __post_init__(self) -> None:
+        if isinstance(self.min_candidate_chars, bool) or not isinstance(self.min_candidate_chars, int) \
+                or self.min_candidate_chars < 0:
+            raise ValueError("proposer.min_candidate_chars must be a nonnegative integer")
+
+
+@dataclass(frozen=True)
+class AcceptanceConfig:
+    # greedy (strictly better) or threshold (better by at least min_gain);
+    # fresh_validation and thresholdout are documented TODOs.
+    rule: str = "greedy"
+    min_gain: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.to_rule()  # validates
+
+    def to_rule(self) -> Any:
+        from .optimization.acceptance import AcceptanceRule
+
+        return AcceptanceRule(self.rule, self.min_gain)
 
 
 @dataclass(frozen=True)
@@ -93,8 +137,25 @@ class ExperimentConfig:
     # None uses the whole training split every epoch (the original protocol).
     train_examples: int | None = None
     train_sampling: str = "fixed"
+    # map_reduce summarizes feedback chunks concurrently and merges them;
+    # rolling folds them into one memory in order (the original protocol);
+    # error_tagging tags every wrong training answer (proposer_protocol v3 only).
+    summary_mode: str = "map_reduce"
+    proposer_protocol: str = "error_grounded_v1"
+    # The fixed error-type list of proposer_protocol v3 (relative to the working directory).
+    error_types: str = "configs/error_types.yaml"
+    proposer: ProposerConfig = ProposerConfig()
+    acceptance: AcceptanceConfig = AcceptanceConfig()
+    # Every candidate is also scored on this many test questions (fixed by
+    # split_seed, stratified by level) for analysis only; 0 disables, "all"
+    # uses the whole test split.
+    candidate_test_examples: int | str = 300
 
     def __post_init__(self) -> None:
+        if isinstance(self.proposer, dict):
+            object.__setattr__(self, "proposer", ProposerConfig(**self.proposer))
+        if isinstance(self.acceptance, dict):
+            object.__setattr__(self, "acceptance", AcceptanceConfig(**self.acceptance))
         if not self.models:
             raise ValueError("At least one model is required")
         if not self.datasets:
@@ -125,6 +186,18 @@ class ExperimentConfig:
             raise ValueError("train_examples must be a positive integer or null")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
+        if self.candidate_test_examples != "all" and (
+            isinstance(self.candidate_test_examples, bool)
+            or not isinstance(self.candidate_test_examples, int)
+            or self.candidate_test_examples < 0
+        ):
+            raise ValueError("candidate_test_examples must be a nonnegative integer or 'all'")
+        if self.summary_mode not in SUMMARY_MODES:
+            raise ValueError(f"summary_mode must be one of {SUMMARY_MODES}")
+        if self.proposer_protocol not in PROPOSER_PROTOCOLS:
+            raise ValueError(f"proposer_protocol must be one of {PROPOSER_PROTOCOLS}")
+        if (self.proposer_protocol == "v3") != (self.summary_mode == "error_tagging"):
+            raise ValueError("proposer_protocol v3 requires summary_mode error_tagging, and only v3 supports it")
         if not 0 < self.max_feedback_chars:
             raise ValueError("max_feedback_chars must be positive")
 
