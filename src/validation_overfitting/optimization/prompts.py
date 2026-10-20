@@ -9,8 +9,9 @@ from __future__ import annotations
 _SOLVER_INSTRUCTIONS = (
     "Solve the task using the current reusable skill document. The task is the "
     "first input. Do not request or assume access to grader tests, reference "
-    "answers, or feedback before producing your answer. Follow the domain's "
-    "output instructions."
+    "answers, or feedback before producing your answer. Work through the "
+    "problem step by step in the reasoning field, then put only the final "
+    "answer in the answer field, following the domain's output instructions."
 )
 
 

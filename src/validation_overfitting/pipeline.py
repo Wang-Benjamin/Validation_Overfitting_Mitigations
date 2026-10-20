@@ -10,7 +10,7 @@ from .config import DatasetConfig, ExperimentConfig, ModelConfig
 from .datasets import load_dataset_bundle
 from .datasets.splits import candidate_test_subset, validation_subset
 from .llm.client import make_dspy_lm
-from .llm.solver import Solver
+from .llm.solver import SOLVER_PROGRAM, Solver
 from .measurement.noise import measure_noise
 from .measurement.placebo import load_placebo_skills, measure_placebo
 from .optimization.baseline import ensure_shared_baseline
@@ -179,6 +179,8 @@ def run_configured(
                     run_config = {
                         "proposer_protocol": config.proposer_protocol,
                         "baseline_scope": "selected_validation",
+                        # Reasoning field before the final answer; only the answer is graded.
+                        "solver_program": SOLVER_PROGRAM,
                         "model": model.public_dict(),
                         "resolved_api_base": model.resolved_api_base(),
                         "dataset": dataset_config.name,

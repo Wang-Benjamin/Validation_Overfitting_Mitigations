@@ -87,7 +87,7 @@ class ReferenceSolutionTests(unittest.TestCase):
         from dspy.utils import DummyLM
 
         bundle = _load()
-        lm = DummyLM([{"answer": "\\boxed{0}"}] * len(bundle.train))
+        lm = DummyLM([{"reasoning": "Work.", "answer": "\\boxed{0}"}] * len(bundle.train))
         evaluate_pass(bundle.train, solver=Solver(lm=lm), skill="a skill", answer_log=None)
         self.assertEqual(len(lm.history), len(bundle.train))
         _assert_no_marker(self, [entry["messages"] for entry in lm.history], "a DSPy solver prompt")

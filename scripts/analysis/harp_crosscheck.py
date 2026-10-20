@@ -33,6 +33,7 @@ from validation_overfitting.datasets.harp import (
     extract_last_boxed,
     harp_reference_check,
 )
+from validation_overfitting.evaluation.solution import final_answer
 from validation_overfitting.evaluation.types import GraderExecutionError
 from validation_overfitting.utils.io import _load_jsonl
 
@@ -102,7 +103,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     disagreements: list[dict[str, Any]] = []
     for path in sorted(p for split in ("train", "validation", "test") for p in (run_dir / split).glob("*.jsonl")):
         for record in _load_jsonl(path):
-            reference = _reference_correct(examples[record["id"]], record["answer"])
+            reference = _reference_correct(examples[record["id"]], final_answer(record["answer"]))
             counts["checked"] += 1
             if reference != record["correct"]:
                 disagreements.append({"file": path.name, "id": record["id"], "recorded": record["correct"], "reference": reference})

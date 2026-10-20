@@ -15,6 +15,9 @@ models:
     api_base: http://localhost:8000/v1
     api_base_env: QWEN_API_BASE
     # api_key_env: QWEN_API_KEY
+    # Qwen3 non-thinking mode: Qwen advises against greedy decoding, which
+    # tends to loop until the output limit; 0.7 is its recommended temperature.
+    solver_temperature: 0.7
   - name: qwen3_8b_thinking
     model: openai/Qwen/Qwen3-8B
     api_base: http://localhost:8001/v1
@@ -50,10 +53,11 @@ seeds: [0, 1, 2]
 validation_fractions: [0.25, 0.5, 0.75, 1.0]
 candidate_count: 4
 # Proposer protocol v3 (per-error tagging, one targeted section per candidate).
-# results_v4 holds the earlier v3 runs with a full-validation shared baseline.
-# A new directory keeps the selected-validation baseline protocol separate.
+# results_v4 holds the earlier v3 runs with a full-validation shared baseline;
+# results_v5 the selected-validation baseline runs with a direct-answer solver
+# at temperature 0. results_v6: chain-of-thought solver, qwen at temperature 0.7.
 proposer_protocol: v3
-output_dir: results_v5
+output_dir: results_v6
 max_feedback_chars: 24000
 # error_tagging: tag every wrong training answer (required by proposer_protocol v3).
 # error_grounded_v1 uses map_reduce or rolling.

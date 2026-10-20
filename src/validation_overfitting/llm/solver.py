@@ -1,18 +1,26 @@
 """The solver: one model prediction per task, conditioned on the current skill document.
 
 The solver receives only a task and the current skill. Live calls use a
-composed ``dspy.Module`` with a ``dspy.Predict`` submodule; an injected
-predictor callable allows tests without a model endpoint or DSPy.
+composed ``dspy.Module`` with a ``dspy.ChainOfThought`` submodule, so the
+model writes its step-by-step reasoning before a short final answer. The
+returned text keeps both (see ``evaluation/solution.py``); only the final
+answer is graded. An injected predictor callable allows tests without a
+model endpoint or DSPy.
 """
 
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ..datasets.harp import INSTRUCTION as _HARP_INSTRUCTION
+from ..evaluation.solution import join_solution
 from ..optimization.prompts import _SOLVER_INSTRUCTIONS
 from .client import _read_output, _require_dspy
+
+
+# Recorded in each run's config.json.
+SOLVER_PROGRAM = "chain_of_thought"
 
 
 _DOMAIN_INSTRUCTIONS = {
@@ -33,6 +41,16 @@ def _domain_instruction(domain: str) -> str:
     return _DOMAIN_INSTRUCTIONS[key]
 
 
+def _solution_text(result: Any) -> str:
+    """Reasoning (when the predictor returns one) and final answer as one stored text."""
+
+    if isinstance(result, Mapping):
+        reasoning = result.get("reasoning")
+    else:
+        reasoning = getattr(result, "reasoning", None)
+    return join_solution(reasoning if isinstance(reasoning, str) else None, _read_output(result, "answer"))
+
+
 def _solver_program(lm: Any, skill: str, domain: str) -> Any:
     """Build a DSPy program with a skill fixed for one evaluation pass."""
 
@@ -42,7 +60,7 @@ def _solver_program(lm: Any, skill: str, domain: str) -> Any:
     class SkillConditionedSolver(dspy.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.predictor = dspy.Predict(
+            self.predictor = dspy.ChainOfThought(
                 dspy.Signature(
                     "task, skill_document, domain_instructions -> answer",
                     _SOLVER_INSTRUCTIONS,
@@ -59,7 +77,7 @@ def _solver_program(lm: Any, skill: str, domain: str) -> Any:
                     skill_document=skill,
                     domain_instructions=domain_instructions,
                 )
-            return dspy.Prediction(answer=_read_output(result, "answer"))
+            return dspy.Prediction(answer=_solution_text(result))
 
     return SkillConditionedSolver()
 
@@ -99,15 +117,14 @@ class Solver:
         if not isinstance(domain, str) or not domain.strip():
             raise ValueError("domain must be a nonempty string")
         if self.supports_dspy_evaluation:
-            result = self.program_for(skill, domain)(task=task)
-        else:
-            assert self.predictor is not None
-            result = self.predictor(
-                task=task,
-                skill_document=skill,
-                domain_instructions=_domain_instruction(domain),
-            )
-        return _read_output(result, "answer")
+            return _read_output(self.program_for(skill, domain)(task=task), "answer")
+        assert self.predictor is not None
+        result = self.predictor(
+            task=task,
+            skill_document=skill,
+            domain_instructions=_domain_instruction(domain),
+        )
+        return _solution_text(result)
 
 
-__all__ = ["Solver"]
+__all__ = ["SOLVER_PROGRAM", "Solver"]

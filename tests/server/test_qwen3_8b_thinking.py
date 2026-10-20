@@ -31,6 +31,7 @@ class ModelConfigurationTests(unittest.TestCase):
         existing = ModelConfig(
             name="qwen", model="openai/Qwen/Qwen3-4B",
             api_base="http://localhost:8000/v1", api_base_env="QWEN_API_BASE",
+            solver_temperature=0.7,  # Qwen3 non-thinking: no greedy decoding
         )
         for name in ("experiment.yaml", "smoke.yaml"):
             with self.subTest(config=name):

@@ -6,8 +6,12 @@ private to the metric. Solvers without DSPy programs (injected predictors and
 test fakes) answer the tasks one by one.
 
 With an answer log, every answered question is appended as soon as it is
-answered, and a resumed pass answers only the questions still missing. The
-solver runs at temperature 0, so resumed answers match an uninterrupted pass.
+answered, and a resumed pass answers only the questions still missing.
+Answers already logged are never asked again, so a resumed pass keeps them
+even when the solver samples (temperature above 0).
+
+A stored answer holds the solver's reasoning and its final answer (see
+``solution.py``); only the final answer is graded.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from ..datasets.base import Example
 from ..utils.io import _AnswerLog, _load_answer_log
 from .grading import grade_many
 from .metrics import accuracy
+from .solution import final_answer
 from .types import GradeResult
 
 if TYPE_CHECKING:
@@ -98,7 +103,8 @@ def _answer_with_dspy(
 def _graded_records(
     examples: Sequence[Example], answers: Sequence[str]
 ) -> tuple[float, list[dict[str, Any]]]:
-    grades: list[GradeResult] = grade_many(examples, answers)
+    # Each stored answer keeps the reasoning; only the final answer is graded.
+    grades: list[GradeResult] = grade_many(examples, [final_answer(answer) for answer in answers])
     if len(grades) != len(examples):
         raise RuntimeError("Grader returned the wrong number of results")
     records = [
