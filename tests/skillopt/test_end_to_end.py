@@ -1,0 +1,104 @@
+"""Exercise the actual dispatcher, HARP grader, optimizer stages, and reporting.
+
+Only the endpoint and its tokenizer are fake. No optimizer/trainer/adapter
+functions are replaced, so wire and stage-contract regressions are visible.
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("skillopt")
+
+from skillopt.model import openai_compatible_backend as transport
+from validation_overfitting.config import DatasetConfig
+from validation_overfitting.datasets.base import DatasetBundle, Example
+from validation_overfitting.skillopt import backend, runner
+from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModelConfig
+
+
+@pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
+def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model):
+    secret = "fixture-secret-must-never-enter-artifacts"
+    monkeypatch.setenv("OPENAI_API_KEY", secret)
+    def examples(split):
+        return tuple(Example(
+            id=f"{split}/{index}", domain="harp",
+            task=f"{split} problem {index}: choose the correct option. (A) 1 (B) 2",
+            grading_payload={"format": "choice", "answer": "1", "answer_choice": "A"},
+            category="level_1/algebra",
+            private_metadata={"reference_solutions": ["TRAINING_ONLY_SOLUTION"]} if split == "train" else {},
+        ) for index in range(4))
+
+    bundle = DatasetBundle("harp", examples("train"), examples("validation"), examples("test"), "fixture", 0)
+    monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
+    requests = []
+
+    class Counter:
+        source = "fake_endpoint"
+
+        def __init__(self, config):
+            pass
+
+        def count(self, messages, **kwargs):
+            return sum(len(str(message.get("content", ""))) for message in messages) // 4 + 20
+
+    monkeypatch.setattr(backend, "ChatTokenCounter", Counter)
+
+    def completion(role, **request):
+        requests.append((role, request))
+        user = request["messages"][-1]["content"]
+        if role == "optimizer":
+            if '"ready": true' in user:
+                content = '{"ready": true}'
+            else:
+                edit = {"op": "append", "content": "CHECK: verify arithmetic before boxing the answer."}
+                content = json.dumps({
+                    "patch": {"reasoning": "Use a reusable check.", "edits": [edit]},
+                    "edits": [edit], "selected_indices": [0],
+                    "slow_update_content": "CHECK: preserve successful arithmetic checks.",
+                    "meta_skill_content": "Preserve checks that improved training trajectories.",
+                })
+        elif user == "Reply with ready.":
+            content = "ready"
+        else:
+            system = request["messages"][0]["content"]
+            content = r"\boxed{A}" if "CHECK:" in system and not user.startswith("test") else r"\boxed{B}"
+        raw = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 20, "completion_tokens": 20, "total_tokens": 40}}
+        return SimpleNamespace(model_dump=lambda **kwargs: raw)
+
+    def client(role):
+        return SimpleNamespace(
+            models=SimpleNamespace(list=lambda: SimpleNamespace(data=[SimpleNamespace(id=served_model)])),
+            chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: completion(role, **kwargs))),
+        )
+
+    monkeypatch.setattr(transport, "_get_client", client)
+    config = SkillOptConfig(
+        models=(SkillOptModelConfig("fixture", "openai/" + served_model, api_base="http://fake/v1"),),
+        datasets=(DatasetConfig("harp"),), seeds=(0,), validation_fractions=(1.0,),
+        epochs=2, train_examples=4, batch_size=2, workers=2, analyst_workers=2,
+        slow_update_samples=2, output_dir=str(tmp_path),
+    )
+    summary = runner.execute(config, plot=False)[0]
+    assert summary["completed_epochs"] == 2
+    assert summary["baseline_validation_accuracy"] == 0
+    assert summary["final_validation_accuracy"] == 1
+    assert summary["final_test_accuracy"] == 0
+    assert summary["accepted_updates"] == summary["far_denominator"] == 1
+    assert summary["far_rate"] == 1
+    optimizer_inputs = [json.dumps(request["messages"]) for role, request in requests if role == "optimizer"]
+    assert all("test problem" not in content and "validation problem" not in content for content in optimizer_inputs)
+    assert any("TRAINING_ONLY_SOLUTION" in content for content in optimizer_inputs)
+    assert all(request["model"] == served_model for _, request in requests)
+    if "Qwen" in served_model:
+        assert all(request["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False for _, request in requests)
+    calls = len(requests)
+    repeated = runner.execute(config, action="resume", plot=False)[0]
+    assert repeated["completed_epochs"] == 2
+    assert len(requests) == calls  # even preflight completions are reusable
+    extended = runner.execute(config, action="extend", additional_epochs=1, plot=False)[0]
+    assert extended["completed_epochs"] == extended["target_epochs"] == 3
+    assert all(secret not in path.read_text() for path in tmp_path.rglob("*.json"))

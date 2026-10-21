@@ -1,0 +1,60 @@
+# SkillOpt HARP experiment; keep historical framework outputs in results_v5.
+# Endpoint variables override api_base. Llama and DeepSeek require explicit
+# endpoints; these base checkpoints are not hosted by the OpenAI API.
+models:
+  - name: llama
+    model: openai/Meta-Llama-3-8B
+    api_base_env: LLAMA_API_BASE
+    # api_key_env: LLAMA_API_KEY
+    tokenizer_model: meta-llama/Meta-Llama-3-8B
+    context_window: 8192
+    max_tokens: 4096
+    # Leave room for task evidence in Llama's smaller context window.
+    optimizer_max_tokens: 2048
+  - name: deepseek
+    model: openai/DeepSeek-V2-Lite
+    api_base_env: DEEPSEEK_API_BASE
+    # api_key_env: DEEPSEEK_API_KEY
+    tokenizer_model: deepseek-ai/DeepSeek-V2-Lite
+    context_window: 32768
+    max_tokens: 4096
+    optimizer_max_tokens: 4096
+  - name: qwen
+    model: openai/Qwen/Qwen3-4B
+    api_base: http://localhost:8000/v1
+    api_base_env: QWEN_API_BASE
+    # api_key_env: QWEN_API_KEY
+    tokenizer_model: Qwen/Qwen3-4B
+    context_window: 32768
+    max_tokens: 4096
+    optimizer_max_tokens: 4096
+    enable_thinking: false
+
+datasets:
+  - name: harp
+    source_url: https://raw.githubusercontent.com/aadityasingh/HARP/dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2/HARP_raw.jsonl.zip
+    sha256: f1baeebd14997a9b55f068a2a28ad28230d871d7b540c4ec45fc249886f49614
+    split: stratified_70_15_15
+    stratify_by: [level, subject]
+    split_seed: 0
+
+# --epochs overrides this initial target for new runs. After completion use
+# skillopt extend --additional-epochs N, and resume interruptions with resume.
+epochs: 10
+seeds: [0, 1, 2]
+validation_fractions: [0.25, 0.5, 0.75, 1.0]
+train_examples: 200
+train_sampling: per_epoch
+batch_size: 40
+accumulation: 1
+minibatch_size: 8
+merge_batch_size: 8
+workers: 16
+analyst_workers: 16
+learning_rate: 4
+min_learning_rate: 2
+lr_scheduler: cosine
+slow_update_samples: 20
+use_slow_update: true
+use_meta_skill: true
+output_dir: results_v6

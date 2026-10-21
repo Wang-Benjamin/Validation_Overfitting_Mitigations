@@ -1,0 +1,318 @@
+"""Offline, update-aware reporting for SkillOpt experiments.
+
+The event stream is authoritative. In particular, an accepted update awaiting
+its test pass is not a measured false acceptance, and rejected candidates do
+not replace the retained skill's accuracies.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import csv
+import io
+import json
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from ..evaluation.metrics import false_acceptance_rate, mean_std, validation_test_gain_gap
+from ..utils.hashing import _file_slug
+from ..utils.io import _atomic_write, _json_bytes, _load_jsonl
+
+
+EVENT_COLUMNS = [
+    "event_id", "record_type", "epoch", "step", "update_index", "update_type", "accepted",
+    "skill_version", "train_accuracy", "candidate_validation_accuracy", "validation_accuracy",
+    "test_accuracy", "validation_delta", "test_delta", "validation_gain", "test_gain", "gain_gap",
+    "far_numerator", "far_denominator", "far_rate", "cumulative_validation_evaluations",
+]
+SUMMARY_METRICS = (
+    "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",
+    "final_test_accuracy", "validation_gain", "test_gain", "gain_gap", "accepted_updates",
+    "far_rate", "cumulative_validation_evaluations",
+)
+
+
+def _json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _csv(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> bytes:
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=list(columns), extrasaction="ignore", lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: "" if row.get(key) is None else row.get(key) for key in columns})
+    return stream.getvalue().encode("utf-8")
+
+
+def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
+    """Read chronological records and derive gains and measured cumulative FAR."""
+
+    events = _load_jsonl(Path(run_dir) / "metrics" / "events.jsonl")
+    baseline = next((event for event in events if event.get("record_type") == "baseline"), None)
+    seen: set[str] = set()
+    measured: list[dict[str, Any]] = []
+    rows = []
+    update_index = 0
+    for event in events:
+        row = dict(event)
+        event_id = row.get("event_id")
+        if event_id is not None:
+            if str(event_id) in seen:
+                raise ValueError(f"Duplicate SkillOpt event_id {event_id!r} in {run_dir}")
+            seen.add(str(event_id))
+        if row.get("record_type") == "update":
+            update_index += 1
+            if row.get("accepted") and row.get("test_delta") is not None:
+                measured.append(row)
+        row["update_index"] = update_index
+        far = false_acceptance_rate(measured)
+        row.update({f"far_{key}": value for key, value in far.to_dict().items()})
+        if baseline:
+            for name in ("validation", "test"):
+                current, initial = row.get(f"{name}_accuracy"), baseline.get(f"{name}_accuracy")
+                row[f"{name}_gain"] = current - initial if current is not None and initial is not None else None
+            values = [row.get("validation_accuracy"), row.get("test_accuracy"),
+                      baseline.get("validation_accuracy"), baseline.get("test_accuracy")]
+            row["gain_gap"] = validation_test_gain_gap(*values) if all(value is not None for value in values) else None
+        rows.append(row)
+    return rows
+
+
+def run_summary(run_dir: str | Path) -> dict[str, Any]:
+    """Summarize completed and partial runs without loading a model or dataset."""
+
+    run_dir = Path(run_dir)
+    config, plan, manifest = (_json(run_dir / name) for name in ("config.json", "training_plan.json", "manifest.json"))
+    rows = event_rows(run_dir)
+    baseline = next((row for row in rows if row.get("record_type") == "baseline"), {})
+    final = rows[-1] if rows else {}
+    epochs = [row for row in rows if row.get("record_type") == "epoch"]
+    updates = [row for row in rows if row.get("record_type") == "update"]
+    completed = max((int(row.get("epoch", 0)) for row in epochs), default=0)
+    target = plan.get("target_epochs", config.get("initial_epochs", config.get("epochs")))
+    pending = sum(bool(row.get("accepted")) and row.get("test_delta") is None for row in updates)
+    return {
+        "engine": "skillopt", "dataset": config.get("dataset", manifest.get("dataset", "harp")),
+        "model": config.get("model"), "seed": config.get("seed"),
+        "validation_fraction": config.get("validation_fraction"),
+        "validation_size": baseline.get("validation_size", manifest.get("validation_size")),
+        "initial_epochs": plan.get("initial_epochs", config.get("initial_epochs", config.get("epochs"))),
+        "target_epochs": target, "completed_epochs": completed,
+        "status": "complete" if target is not None and completed >= target and not pending else "partial",
+        "skill_version": final.get("skill_version", 0),
+        "baseline_validation_accuracy": baseline.get("validation_accuracy"),
+        "baseline_test_accuracy": baseline.get("test_accuracy"),
+        "final_validation_accuracy": final.get("validation_accuracy"),
+        "final_test_accuracy": final.get("test_accuracy"),
+        "validation_gain": final.get("validation_gain"), "test_gain": final.get("test_gain"),
+        "gain_gap": final.get("gain_gap"), "accepted_updates": sum(bool(row.get("accepted")) for row in updates),
+        "measured_accepted_updates": final.get("far_denominator", 0), "pending_test_evaluations": pending,
+        "far_numerator": final.get("far_numerator", 0), "far_denominator": final.get("far_denominator", 0),
+        "far_rate": final.get("far_rate"),
+        "cumulative_validation_evaluations": final.get("cumulative_validation_evaluations", 0),
+    }
+
+
+def write_metrics(run_dir: str | Path) -> list[Path]:
+    """Atomically refresh step/epoch CSVs and the current run summary."""
+
+    run_dir = Path(run_dir)
+    rows = event_rows(run_dir)
+    destination = run_dir / "metrics"
+    return [
+        _atomic_write(destination / "steps.csv", _csv([row for row in rows if row.get("record_type") == "update"], EVENT_COLUMNS)),
+        _atomic_write(destination / "epochs.csv", _csv([row for row in rows if row.get("record_type") in {"baseline", "epoch"}], EVENT_COLUMNS)),
+        _atomic_write(destination / "run_summary.json", _json_bytes(run_summary(run_dir))),
+    ]
+
+
+def _matplotlib():
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise RuntimeError("Plotting requires matplotlib") from exc
+    return plt
+
+
+def plot_run(run_dir: str | Path) -> list[Path]:
+    """Plot a baseline-only, partial, or completed run; no endpoint calls."""
+
+    run_dir = Path(run_dir)
+    rows = event_rows(run_dir)
+    if not rows:
+        return []
+    plt = _matplotlib()
+    summary = run_summary(run_dir)
+    label = f"{summary['dataset']} · {summary['model']} · seed {summary['seed']} · validation {summary['validation_fraction']}"
+    destination = run_dir / "plots"
+    destination.mkdir(parents=True, exist_ok=True)
+    written = []
+
+    def save(fig, filename):
+        path = destination / filename
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        written.append(path)
+
+    for xkey, kinds, xlabel, filename in (
+        ("epoch", {"baseline", "epoch"}, "Epoch", "accuracy_vs_epoch.png"),
+        ("update_index", {"baseline", "update"}, "Optimization update", "accuracy_vs_step.png"),
+    ):
+        selected = [row for row in rows if row.get("record_type") in kinds]
+        fig, ax = plt.subplots(figsize=(8, 4.5), constrained_layout=True)
+        for key, title, color in (
+            ("train_accuracy", "Train (actual rollouts)", "#2864a8"),
+            ("validation_accuracy", "Retained validation", "#e08522"),
+            ("test_accuracy", "Retained test", "#33805b"),
+        ):
+            # NaNs preserve gaps when an accepted update's test pass is pending.
+            if any(row.get(key) is not None for row in selected):
+                ax.plot([row.get(xkey, 0) for row in selected],
+                        [row.get(key) if row.get(key) is not None else float("nan") for row in selected],
+                        marker="o", label=title, color=color)
+        ax.set(xlabel=xlabel, ylabel="Accuracy", ylim=(-0.03, 1.03), title=label)
+        ax.grid(alpha=0.25)
+        if ax.lines:
+            ax.legend()
+        save(fig, filename)
+
+    updates = [row for row in rows if row.get("record_type") == "update"]
+    fig, ax = plt.subplots(figsize=(8, 4.5), constrained_layout=True)
+    measured = [row for row in updates if row.get("far_rate") is not None]
+    if measured:
+        ax.plot([row["update_index"] for row in measured], [row["far_rate"] for row in measured], marker="o", color="#a43b43")
+    else:
+        ax.text(0.5, 0.5, "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
+    ax.set(xlabel="Optimization update", ylabel="False acceptance rate", ylim=(-0.03, 1.03), title=label)
+    ax.grid(alpha=0.25)
+    save(fig, "far_vs_step.png")
+
+    fig, ax = plt.subplots(figsize=(6, 5), constrained_layout=True)
+    accepted = [row for row in updates if row.get("accepted") and row.get("validation_delta") is not None and row.get("test_delta") is not None]
+    if accepted:
+        xs, ys = [row["validation_delta"] for row in accepted], [row["test_delta"] for row in accepted]
+        ax.scatter(xs, ys, color="#2864a8")
+        for row, x, y in zip(accepted, xs, ys):
+            ax.annotate(str(row["update_index"]), (x, y), xytext=(4, 4), textcoords="offset points", fontsize=8)
+        low, high = min(xs + ys + [0]), max(xs + ys + [0])
+        ax.plot([low, high], [low, high], "--", color="#777777")
+    else:
+        ax.text(0.5, 0.5, "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
+    ax.axhline(0, color="#aaaaaa", linewidth=0.8)
+    ax.axvline(0, color="#aaaaaa", linewidth=0.8)
+    ax.set(xlabel="Per-update validation gain", ylabel="Per-update test gain", title=label)
+    ax.grid(alpha=0.25)
+    save(fig, "validation_vs_test_gain.png")
+    return written
+
+
+def _run_dirs(root: Path) -> list[Path]:
+    paths = [root / "config.json"] if (root / "config.json").exists() else sorted(root.rglob("config.json"))
+    return [path.parent for path in paths if _json(path).get("engine") == "skillopt"]
+
+
+def aggregate_directory(root: str | Path) -> list[Path]:
+    """Write seed mean/std and pooled FAR, grouped by model and validation fraction.
+
+    Partial runs remain visible with completed/target epoch counts. Aggregate
+    comparisons should therefore use runs with matched training budgets.
+    """
+
+    root = Path(root)
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for run_dir in _run_dirs(root):
+        write_metrics(run_dir)
+        summary = run_summary(run_dir)
+        if summary["baseline_validation_accuracy"] is not None:
+            groups[(str(summary["dataset"]), str(summary["model"]))].append(summary)
+    written = []
+    for (dataset, model), summaries in sorted(groups.items()):
+        by_fraction: dict[float, list[dict[str, Any]]] = defaultdict(list)
+        for summary in summaries:
+            by_fraction[float(summary["validation_fraction"])].append(summary)
+        fractions, csv_rows = {}, []
+        for fraction, runs in sorted(by_fraction.items()):
+            numerator, denominator = sum(row["far_numerator"] for row in runs), sum(row["far_denominator"] for row in runs)
+            metrics = {name: mean_std(row.get(name) for row in runs) for name in SUMMARY_METRICS}
+            fractions[f"{fraction:g}"] = {
+                "seeds": sorted(row["seed"] for row in runs), "runs": runs, "metrics": metrics,
+                "completed_runs": sum(row["status"] == "complete" for row in runs),
+                "far_pooled": {"numerator": numerator, "denominator": denominator,
+                               "rate": numerator / denominator if denominator else None},
+            }
+            csv_rows.append({"dataset": dataset, "method": "skillopt", "model": model,
+                             "validation_fraction": fraction, "runs": len(runs),
+                             **{f"{name}_{stat}": value for name, stats in metrics.items() for stat, value in stats.items()},
+                             "far_pooled_numerator": numerator, "far_pooled_denominator": denominator,
+                             "far_pooled_rate": numerator / denominator if denominator else None})
+        destination = root / "summary" / _file_slug(dataset) / "skillopt" / _file_slug(model)
+        written.extend([
+            _atomic_write(destination / "aggregate.json", _json_bytes({"dataset": dataset, "method": "skillopt", "model": model, "fractions": fractions})),
+            _atomic_write(destination / "summary.csv", _csv(csv_rows, list(csv_rows[0]))),
+        ])
+    return written
+
+
+def _comparison_plots(run_dirs: Sequence[Path], destination: Path) -> list[Path]:
+    grouped: dict[tuple[str, str], list[tuple[dict[str, Any], list[dict[str, Any]]]]] = defaultdict(list)
+    for run_dir in run_dirs:
+        summary = run_summary(run_dir)
+        if summary.get("gain_gap") is not None:
+            grouped[(str(summary["dataset"]), str(summary["model"]))].append((summary, event_rows(run_dir)))
+    if not grouped:
+        return []
+    plt = _matplotlib()
+    destination.mkdir(parents=True, exist_ok=True)
+    written = []
+    for (dataset, model), runs in sorted(grouped.items()):
+        by_fraction: dict[float, list[float]] = defaultdict(list)
+        for summary, _ in runs:
+            by_fraction[float(summary["validation_fraction"])].append(summary["gain_gap"])
+        fractions = sorted(by_fraction)
+        stats = [mean_std(by_fraction[fraction]) for fraction in fractions]
+        fig, ax = plt.subplots(figsize=(7, 4.5), constrained_layout=True)
+        ax.errorbar(fractions, [item["mean"] for item in stats], yerr=[item["std"] or 0 for item in stats], marker="o", capsize=4)
+        ax.axhline(0, color="#aaaaaa", linewidth=0.8)
+        ax.set(xlabel="Validation fraction", ylabel="Validation gain − test gain", title=f"{dataset} · {model} · seed mean ± sample std")
+        ax.grid(alpha=0.25)
+        path = destination / f"gain_gap_by_fraction_{_file_slug(dataset)}_{_file_slug(model)}.png"
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        written.append(path)
+        for seed in sorted({summary["seed"] for summary, _ in runs}):
+            selected = sorted([(summary, rows) for summary, rows in runs if summary["seed"] == seed], key=lambda item: item[0]["validation_fraction"])
+            epochs = sorted({int(row["epoch"]) for _, rows in selected for row in rows if row.get("record_type") in {"baseline", "epoch"}})
+            if not epochs:
+                continue
+            matrix = []
+            for _, rows in selected:
+                lookup = {int(row["epoch"]): row.get("gain_gap") for row in rows if row.get("record_type") in {"baseline", "epoch"}}
+                matrix.append([lookup.get(epoch) if lookup.get(epoch) is not None else float("nan") for epoch in epochs])
+            limit = max([abs(value) for row in matrix for value in row if value == value] + [0.01])
+            fig, ax = plt.subplots(figsize=(max(6, len(epochs) * 0.6), max(3, len(selected) * 0.6 + 1.5)), constrained_layout=True)
+            image = ax.imshow(matrix, cmap="coolwarm", vmin=-limit, vmax=limit, aspect="auto")
+            ax.set_xticks(range(len(epochs)), labels=epochs)
+            ax.set_yticks(range(len(selected)), labels=[f"{summary['validation_fraction']:g}" for summary, _ in selected])
+            ax.set(xlabel="Epoch", ylabel="Validation fraction", title=f"{dataset} · {model} · seed {seed}")
+            fig.colorbar(image, ax=ax, label="Validation gain − test gain")
+            path = destination / f"gain_gap_heatmap_{_file_slug(dataset)}_{_file_slug(model)}_seed_{seed}.png"
+            fig.savefig(path, dpi=150)
+            plt.close(fig)
+            written.append(path)
+    return written
+
+
+def plot_directory(root: str | Path) -> list[Path]:
+    """Refresh metrics, per-run figures, and cross-fraction comparisons."""
+
+    root = Path(root)
+    run_dirs = _run_dirs(root)
+    written = []
+    for run_dir in run_dirs:
+        written.extend(write_metrics(run_dir))
+        written.extend(plot_run(run_dir))
+    written.extend(_comparison_plots(run_dirs, root / "summary" / "comparison_plots"))
+    return written

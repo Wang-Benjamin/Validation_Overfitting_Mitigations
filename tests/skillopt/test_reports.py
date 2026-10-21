@@ -1,0 +1,129 @@
+import csv
+import json
+from pathlib import Path
+
+import pytest
+
+from validation_overfitting.skillopt.reports import (
+    aggregate_directory, event_rows, plot_directory, plot_run, run_summary, write_metrics,
+)
+
+
+def make_run(root: Path, *, seed=0, fraction=0.25, events=None):
+    run = root / "harp" / "skillopt" / "qwen" / f"val_{round(fraction * 10000)}" / f"seed_{seed}"
+    (run / "metrics").mkdir(parents=True)
+    (run / "config.json").write_text(json.dumps({
+        "engine": "skillopt", "dataset": "harp", "model": "qwen", "seed": seed,
+        "validation_fraction": fraction, "initial_epochs": 8,
+    }))
+    (run / "training_plan.json").write_text(json.dumps({"initial_epochs": 8, "target_epochs": 16, "extensions": [{"additional_epochs": 8}]}))
+    rows = [dict(record_type="baseline", event_id="baseline", epoch=0, step=0,
+                 skill_version=0, validation_accuracy=0.2, test_accuracy=0.3)]
+    rows.extend(events or [])
+    (run / "metrics" / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return run
+
+
+def update(event_id, *, epoch=1, step=1, accepted=True, validation=0.4, test=0.3,
+           validation_delta=0.2, test_delta=0.0):
+    return dict(record_type="update", event_id=event_id, epoch=epoch, step=step,
+                accepted=accepted, skill_version=1, train_accuracy=0.25,
+                candidate_validation_accuracy=validation, validation_accuracy=validation,
+                test_accuracy=test, validation_delta=validation_delta, test_delta=test_delta)
+
+
+def test_rejections_and_pending_measurements_do_not_inflate_far(tmp_path):
+    first = update("fast-1")
+    rejected = update("rejected", accepted=False, validation=0.4, test_delta=None)
+    rejected["candidate_validation_accuracy"] = 0.1
+    pending = update("slow-pending", validation=0.5, test=None, test_delta=None)
+    pending["update_type"] = "slow"
+    run = make_run(tmp_path, events=[first, rejected, pending])
+    write_metrics(run)
+    rows = event_rows(run)
+    assert [row["far_denominator"] for row in rows] == [0, 1, 1, 1]
+    assert rows[0]["far_rate"] is None
+    assert rows[-1]["far_rate"] == 1.0
+    summary = run_summary(run)
+    assert summary["accepted_updates"] == 2
+    assert summary["measured_accepted_updates"] == 1
+    assert summary["pending_test_evaluations"] == 1
+    assert summary["final_test_accuracy"] is None
+    assert summary["gain_gap"] is None
+    with (run / "metrics" / "steps.csv").open() as stream:
+        steps = list(csv.DictReader(stream))
+    assert steps[1]["validation_accuracy"] == "0.4"
+    assert steps[1]["candidate_validation_accuracy"] == "0.1"
+    assert steps[-1]["test_accuracy"] == ""
+
+
+def test_far_counts_each_fast_and_slow_acceptance_within_an_epoch(tmp_path):
+    fast = update("fast", validation=0.4, test=0.4, test_delta=0.1)
+    slow = update("slow", validation=0.5, test=0.35, validation_delta=0.1, test_delta=-0.05)
+    slow["update_type"] = "slow"
+    end = dict(record_type="epoch", event_id="epoch-1", epoch=1, step=1,
+               train_accuracy=0.37, validation_accuracy=0.5, test_accuracy=0.35, skill_version=2)
+    run = make_run(tmp_path, events=[fast, slow, end])
+    summary = run_summary(run)
+    assert summary["far_numerator"] == 1
+    assert summary["far_denominator"] == 2
+    assert summary["far_rate"] == 0.5
+    assert summary["completed_epochs"] == 1
+    assert summary["initial_epochs"] == 8
+    assert summary["target_epochs"] == 16
+    assert summary["status"] == "partial"
+    assert summary["gain_gap"] == pytest.approx(0.25)
+    assert [row["update_index"] for row in event_rows(run)] == [0, 1, 2, 2]
+    write_metrics(run)
+    with (run / "metrics" / "epochs.csv").open() as stream:
+        epochs = list(csv.DictReader(stream))
+    assert len(epochs) == 2
+    assert epochs[-1]["train_accuracy"] == "0.37"
+
+
+def test_baseline_zero_scores_and_no_acceptances_are_defined(tmp_path):
+    run = make_run(tmp_path)
+    path = run / "metrics" / "events.jsonl"
+    path.write_text(json.dumps(dict(record_type="baseline", event_id="baseline", epoch=0,
+                                    validation_accuracy=0.0, test_accuracy=0.0)) + "\n")
+    summary = run_summary(run)
+    assert summary["final_validation_accuracy"] == 0
+    assert summary["gain_gap"] == 0
+    assert summary["far_rate"] is None
+    assert summary["far_denominator"] == 0
+    assert len(plot_run(run)) == 4
+    assert all(path.stat().st_size > 0 for path in (run / "plots").glob("*.png"))
+
+
+def test_aggregation_is_seed_aware_and_reports_partial_budgets(tmp_path):
+    make_run(tmp_path, seed=0, events=[update("accept", test=0.4, test_delta=0.1)])
+    make_run(tmp_path, seed=1, events=[update("accept", test=0.3, test_delta=0)])
+    paths = aggregate_directory(tmp_path)
+    report = json.loads(next(path for path in paths if path.name == "aggregate.json").read_text())
+    fraction = report["fractions"]["0.25"]
+    assert fraction["seeds"] == [0, 1]
+    assert fraction["completed_runs"] == 0
+    assert fraction["far_pooled"] == {"numerator": 1, "denominator": 2, "rate": 0.5}
+    assert fraction["metrics"]["final_test_accuracy"]["mean"] == pytest.approx(0.35)
+    assert fraction["metrics"]["final_test_accuracy"]["std"] == pytest.approx(0.1 / 2**0.5)
+    assert fraction["runs"][0]["target_epochs"] == 16
+    assert len(plot_directory(tmp_path)) == 17  # 2 × (3 CSV/JSON + 4 plots) + 3 comparisons
+
+
+def test_completed_epoch_extensions_are_reported_from_saved_target(tmp_path):
+    run = make_run(tmp_path, events=[dict(record_type="epoch", event_id="epoch-16", epoch=16,
+                                          validation_accuracy=0.2, test_accuracy=0.3)])
+    assert run_summary(run)["status"] == "complete"
+    plan = run / "training_plan.json"
+    plan.write_text(json.dumps({"initial_epochs": 8, "target_epochs": 24}))
+    assert run_summary(run)["status"] == "partial"
+    assert run_summary(run)["completed_epochs"] == 16
+
+
+def test_corrupt_event_stream_and_duplicate_ids_fail_explicitly(tmp_path):
+    run = make_run(tmp_path, events=[update("duplicate"), update("duplicate")])
+    with pytest.raises(ValueError, match="Duplicate SkillOpt event_id"):
+        write_metrics(run)
+    (run / "metrics" / "events.jsonl").write_text('{"record_type":')
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        write_metrics(run)

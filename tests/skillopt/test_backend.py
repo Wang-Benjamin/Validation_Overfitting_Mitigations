@@ -1,0 +1,264 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from validation_overfitting.skillopt.backend import CachedBackend, resolve_model_config
+from validation_overfitting.skillopt.context import ContextBudgetError, OptimizerResponseError
+
+
+class Counter:
+    source = "fixture"
+
+    def count(self, messages, **kwargs):
+        return sum(len(message["content"]) for message in messages)
+
+
+def backend(tmp_path, *, content='{"patch": {"edits": []}}', finish_reason="stop", **config):
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        raw = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish_reason}],
+               "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+        return SimpleNamespace(model_dump=lambda **kwargs: raw)
+
+    tracker = SimpleNamespace(record=lambda *args: None)
+    module = SimpleNamespace(_get_client=lambda role: SimpleNamespace(chat=SimpleNamespace(
+        completions=SimpleNamespace(create=create))), tracker=tracker)
+    value = CachedBackend({"model": "openai/Qwen/Qwen3-4B", "api_base": "http://fixture/v1",
+        "context_window": 1000, "max_tokens": 100, "optimizer_max_tokens": 200, **config},
+        tmp_path, seed=7, module=module, token_counter=Counter())
+    return value, calls
+
+
+def call(value, role="optimizer"):
+    return value.chat_messages([{"role": "user", "content": "abc"}], 4096, 1, "analyst", role=role)
+
+
+def test_cache_is_scoped_to_operation_and_restores_full_responses(tmp_path):
+    value, calls = backend(tmp_path)
+    with value.operation("epoch_1/step_1"):
+        first = call(value)
+        assert call(value) == first
+    assert len(calls) == 1
+    restarted, restarted_calls = backend(tmp_path)
+    with restarted.operation("epoch_1/step_1"):
+        assert call(restarted) == first
+    assert restarted_calls == []
+    with restarted.operation("epoch_2/step_1"):
+        call(restarted)
+    assert len(restarted_calls) == 1
+    record = json.loads(next((tmp_path / "calls").rglob("*.json")).read_text())
+    assert record["finish_reason"] == "stop"
+    assert json.loads(record["response"]["choices"][0]["message"]["content"]) == {"patch": {"edits": []}}
+
+
+def test_optimizer_and_target_decoding_and_qwen_thinking(tmp_path):
+    value, calls = backend(tmp_path)
+    call(value)
+    call(value, "target")
+    assert calls[0]["max_tokens"] == 200
+    assert calls[0]["temperature"] == 0.7
+    assert calls[1]["max_tokens"] == 100
+    assert calls[1]["temperature"] == 0.0
+    assert calls[0]["model"] == "Qwen/Qwen3-4B"
+    assert calls[0]["seed"] == 7
+    assert calls[0]["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_worker_threads_inherit_operation_and_deduplicate_inflight_requests(tmp_path):
+    value, calls = backend(tmp_path)
+    with value.operation("epoch_3/step_2"):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: call(value), range(4)))
+    assert len(calls) == 1 and all(result == results[0] for result in results)
+    record = json.loads(next((tmp_path / "calls").rglob("*.json")).read_text())
+    assert record["operation"] == "epoch_3/step_2"
+
+
+def test_budget_failure_happens_before_model_call(tmp_path):
+    value, calls = backend(tmp_path, context_window=100)
+    with pytest.raises(ContextBudgetError):
+        call(value)
+    with pytest.raises(ContextBudgetError):
+        value.check_errors()
+    assert calls == []
+
+
+@pytest.mark.parametrize("content,finish", [('{"patch": {"edits": []}}', "length"),
+    ("", "stop"), ("malformed", "stop"), ('{"unrelated": true}', "stop")])
+def test_invalid_optimizer_response_is_diagnostic_only_and_final_failure_is_sticky(tmp_path, content, finish):
+    value, calls = backend(tmp_path, content=content, finish_reason=finish, api_retries=0)
+    with pytest.raises(OptimizerResponseError):
+        call(value)
+    assert len(calls) == 1 and len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1
+    assert not list((tmp_path / "calls").glob("??/*.json"))
+    with pytest.raises(OptimizerResponseError):
+        value.check_errors()
+    with pytest.raises(OptimizerResponseError):
+        call(value)
+    assert len(calls) == 2
+    assert calls[0]["seed"] != calls[1]["seed"]
+
+
+def test_valid_optimizer_response_after_invalid_attempt_is_reused_without_sticky_error(tmp_path):
+    value, _ = backend(tmp_path, api_retries=2)
+    calls = []
+    responses = ["not JSON", '{"patch": {"edits": []}}']
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        raw = {"choices": [{"message": {"role": "assistant", "content": responses.pop(0)}, "finish_reason": "stop"}],
+               "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}}
+        return SimpleNamespace(model_dump=lambda **_: raw)
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with value.operation("epoch_1/step_1"):
+        first = call(value)
+        assert call(value) == first
+    assert len(calls) == 2
+    assert calls[0]["seed"] != calls[1]["seed"]
+    value.check_errors()
+    invalid = list((tmp_path / "calls" / "invalid").rglob("*.json"))
+    assert len(invalid) == 1
+    diagnostic = json.loads(invalid[0].read_text())
+    assert diagnostic["response"]["choices"][0]["message"]["content"] == "not JSON"
+    assert diagnostic["validation_error"]
+    restarted, restarted_calls = backend(tmp_path)
+    with restarted.operation("epoch_1/step_1"):
+        assert call(restarted) == first
+    assert restarted_calls == []
+
+
+def test_resume_retries_after_invalid_output_with_new_deterministic_seed(tmp_path):
+    failed, failed_calls = backend(tmp_path, content="malformed", api_retries=1)
+    with failed.operation("epoch_1/step_1"):
+        with pytest.raises(OptimizerResponseError):
+            call(failed)
+    assert len(failed_calls) == 2  # one initial attempt plus one configured retry
+    restarted, restarted_calls = backend(tmp_path, api_retries=1)
+    with restarted.operation("epoch_1/step_1"):
+        result = call(restarted)
+    restarted.check_errors()
+    assert json.loads(result[0]) == {"patch": {"edits": []}}
+    assert len({request["seed"] for request in failed_calls + restarted_calls}) == 3
+    assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 2
+
+
+def test_legacy_invalid_reusable_cache_is_archived_and_retried(tmp_path):
+    original, _ = backend(tmp_path)
+    with original.operation("epoch_1/step_1"):
+        call(original)
+    cache = next((tmp_path / "calls").glob("??/*.json"))
+    legacy = json.loads(cache.read_text())
+    legacy["response"]["choices"][0]["message"]["content"] = "old poisoned cache"
+    cache.write_text(json.dumps(legacy))
+    restarted, restarted_calls = backend(tmp_path)
+    with restarted.operation("epoch_1/step_1"):
+        call(restarted)
+    assert len(restarted_calls) == 1
+    assert restarted_calls[0]["seed"] != 7
+    archived = next((tmp_path / "calls" / "invalid").rglob("*.json"))
+    assert "old poisoned cache" in archived.read_text()
+    assert "old poisoned cache" not in cache.read_text()
+    restarted.check_errors()
+
+
+@pytest.mark.parametrize("content", ['{"patch": {}}', '{"patch": {"edits": [null]}}',
+                                    '{"patch": {"edits": [{"op": "unknown"}]}}'])
+def test_nested_invalid_analyst_edits_are_not_reusable(tmp_path, content):
+    value, _ = backend(tmp_path, content=content, api_retries=0)
+    with pytest.raises(OptimizerResponseError, match="Malformed optimizer edit"):
+        call(value)
+    assert not list((tmp_path / "calls").glob("??/*.json"))
+    assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1
+
+
+def test_missing_optimizer_choices_are_saved_and_resume_can_retry(tmp_path):
+    value, _ = backend(tmp_path, api_retries=0)
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=lambda **kwargs: SimpleNamespace(model_dump=lambda **_: {"choices": [], "usage": {}}))))
+    with pytest.raises(OptimizerResponseError, match="Incomplete optimizer output"):
+        call(value)
+    archived = next((tmp_path / "calls" / "invalid").rglob("*.json"))
+    assert json.loads(archived.read_text())["response"]["choices"] == []
+    resumed, resumed_calls = backend(tmp_path)
+    call(resumed)
+    assert len(resumed_calls) == 1
+
+
+def test_network_retry_does_not_consume_invalid_output_attempt_or_stick_on_success(tmp_path, monkeypatch):
+    value, _ = backend(tmp_path, api_retries=0)
+    calls = []
+    sleeps = []
+    monkeypatch.setattr("validation_overfitting.skillopt.backend.time.sleep", sleeps.append)
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise ConnectionError("temporary fixture failure")
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"role": "assistant", "content": '{"patch": {"edits": []}}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}})
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    value.chat_messages([{"role": "user", "content": "abc"}], 4096, 2, "analyst", role="optimizer")
+    value.check_errors()
+    assert len(calls) == 2 and calls[0]["seed"] == calls[1]["seed"] == 7
+    assert sleeps == [1]
+    assert not list((tmp_path / "calls" / "invalid").rglob("*.json"))
+
+
+def test_failed_preflight_schema_is_diagnostic_only(tmp_path):
+    value, _ = backend(tmp_path, content='{"ready": false}', api_retries=0)
+    with pytest.raises(OptimizerResponseError, match="failed the JSON preflight"):
+        value.chat_messages([{"role": "user", "content": "abc"}], 64, 1,
+                            "preflight_optimizer", role="optimizer")
+    assert not list((tmp_path / "calls").glob("??/*.json"))
+
+
+def test_endpoint_env_and_model_translation(monkeypatch):
+    monkeypatch.setenv("FIXTURE_BASE", "http://configured/v1")
+    monkeypatch.setenv("FIXTURE_KEY", "secret")
+    config = resolve_model_config({"model": "openai/Meta-Llama-3-8B", "api_base_env": "FIXTURE_BASE",
+                                   "api_key_env": "FIXTURE_KEY"})
+    assert config["model"] == "Meta-Llama-3-8B"
+    assert config["api_base"] == "http://configured/v1" and config["api_key"] == "secret"
+    with pytest.raises(ValueError, match="explicit endpoint"):
+        resolve_model_config({"model": "fixture"})
+
+
+def test_session_routes_dispatcher_and_restores_globals(tmp_path, monkeypatch):
+    pytest.importorskip("skillopt")
+    import skillopt.model as dispatcher
+    from skillopt.model import openai_compatible_backend as module
+    from validation_overfitting.skillopt.backend import backend_session
+
+    previous = (module._chat_messages_impl, dispatcher.get_target_backend(), dispatcher.get_optimizer_backend())
+    env_before = dict(os.environ)
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        response_text = '{"ready": true}' if "exactly" in kwargs["messages"][-1]["content"] else "ready"
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"role": "assistant", "content": response_text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}})
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+                             models=SimpleNamespace(list=lambda: SimpleNamespace(data=[SimpleNamespace(id="fixture")])))
+    monkeypatch.setattr(module, "_get_client", lambda role: client)
+    with backend_session({"model": "fixture", "api_base": "http://fixture/v1"}, tmp_path) as value:
+        value.token_counter = Counter()
+        assert dispatcher.get_target_backend() == "openai_compatible"
+        result = value.preflight()
+        assert result["optimizer_json"]
+        assert len(calls) == 2
+        value.check_errors()
+    assert module._chat_messages_impl is previous[0]
+    assert dispatcher.get_target_backend() == previous[1]
+    assert dispatcher.get_optimizer_backend() == previous[2]
+    assert dict(os.environ) == env_before

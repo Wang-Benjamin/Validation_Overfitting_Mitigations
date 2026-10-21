@@ -37,6 +37,9 @@ results_v5/*
 results_v5/*/*
 !results_v5/*/dataset_info.json
 !results_v5/summary/**
+# SkillOpt experiments and endpoint smoke checks are reproducible local output.
+results_v6/
+runs_skillopt_smoke/
 pilots/
 runs_smoke/
 runs_smoke_v3/

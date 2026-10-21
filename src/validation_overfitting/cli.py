@@ -114,6 +114,9 @@ def build_parser() -> argparse.ArgumentParser:
     estimate.add_argument("--config", required=True, help="Path to experiment YAML")
     _add_filters(estimate)
     estimate.set_defaults(func=_estimate_command)
+    from .skillopt.cli import add_skillopt_parser
+
+    add_skillopt_parser(commands)
     return parser
 
 

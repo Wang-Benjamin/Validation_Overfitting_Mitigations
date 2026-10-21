@@ -1,0 +1,37 @@
+# SkillOpt trainer provenance
+
+`trainer.py` is derived from `skillopt/engine/trainer.py` in
+[microsoft/SkillOpt](https://github.com/microsoft/SkillOpt), commit
+`1a44050fc53aa4938a7a3927b6cca550491bfe51` (2026-10-18). The MIT license is
+included in `LICENSE`. The rest of the optimizer and model dispatcher are
+imported from that exact installed upstream revision.
+
+`trainer.patch` records the complete local diff. Local changes are limited to:
+
+- Optional observation hooks after durable baseline, step, slow-update, and
+  epoch commits; measurement results are not returned to the optimizer.
+- Atomic generation snapshots of current/best skill, history, validation
+  cache, scheduler state, rejected-edit buffer, and epoch-boundary progress.
+- Restore numeric zero scores without converting them to uninitialized scores.
+- Skip completed earlier epochs rather than reapplying their slow guidance.
+- Preserve the pre-slow epoch skill for an interrupted slow/meta boundary.
+- Initialize the empty slow field before baseline, so epoch-one bookkeeping
+  does not change the target prompt without measurement.
+- Keep the original learning-rate horizon when a run is extended.
+- Advance decay by attempted optimization steps, including empty-patch steps,
+  and use the configured minimum budget for all additional epochs.
+- Re-raise optimizer errors captured by the strict transport when upstream
+  helpers otherwise swallow them.
+- Redact generic and role-specific API credentials from saved configuration.
+- Fit slow/meta comparison evidence through the HARP adapter's bounded view,
+  preserving all sampled questions, paired outcomes, skills, and final answers.
+
+The adapter continues to use upstream analyst functions and patch schemas.
+It adds token-aware evidence packing, deterministic patch ordering, and
+explicit errors for unusable optimizer responses. Transport caching and
+experiment reporting are project-owned modules outside the vendored trainer.
+
+To update upstream, review the paper/code protocol, change the dependency pin,
+regenerate this diff from the pristine upstream trainer, and rerun the
+interruption, extension, and data-isolation tests. Do not replace the pin with
+an unversioned branch or an arbitrary PyPI version.

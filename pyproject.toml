@@ -19,12 +19,21 @@ dependencies = [
 test = ["pytest>=8.0"]
 # sympy's lark LaTeX backend for the offline HARP reference-checker cross-check.
 crosscheck = ["lark>=1.1"]
+# Pinned upstream OpenAI-compatible backend; the bundled trainer patch records
+# this provenance in every SkillOpt run. Install with pip install -e '.[skillopt]'.
+skillopt = [
+  "skillopt @ git+https://github.com/microsoft/SkillOpt.git@1a44050fc53aa4938a7a3927b6cca550491bfe51",
+  "transformers>=4.51,<5",
+]
 
 [project.scripts]
 validation-overfitting = "validation_overfitting.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"validation_overfitting.skillopt._vendor" = ["LICENSE", "*.md", "*.patch"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
