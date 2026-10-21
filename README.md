@@ -28,6 +28,22 @@ Use Python 3.10–3.14. Install the experiment, tests, and pinned SkillOpt sourc
 python -m pip install -e '.[test,skillopt]'
 ```
 
+On the JupyterHub server, the numbered setup script installs the experiment
+into `~/envs/vo`. Activate that environment and install the SkillOpt extra
+before using the CLI directly:
+
+```bash
+source "$HOME/envs/vo/bin/activate"
+python -m pip install -e '.[skillopt]'
+validation-overfitting skillopt --help
+```
+
+If the environment does not exist yet, create it first with
+`python3 -m venv "$HOME/envs/vo"`. A `validation-overfitting: command not found`
+error usually means the environment is inactive or the project is not installed
+in it. The `scripts/server/skillopt.sh` wrapper also locates `~/envs/vo` without
+activation.
+
 The experiment connects to existing OpenAI-compatible chat endpoints; it does
 not load model weights or start a GPU server. Configure exact served model IDs
 in [`configs/skillopt.yaml`](configs/skillopt.yaml):
@@ -137,7 +153,7 @@ The smoke configuration reduces training to eight examples and one epoch; it
 still evaluates the real selected validation subset and full test split. It is
 not a cost-free dry run. `estimate` reports planned calls without training;
 runtime depends on answer length, serving throughput, proposed edits requiring
-validation, and accepted edits requiring test passes.
+validation, and changed epochs requiring test passes.
 
 ### Configuration
 
@@ -168,6 +184,8 @@ optimizer, `max_tokens` for solver output, and `optimizer_max_tokens`.
 
 Experiment-affecting settings must match when resuming. Use a new output root
 for a changed experiment; use `extend` to increase only the epoch target.
+Existing runs using per-update test evaluation are automatically migrated on
+resume to the epoch-end schedule described below, preserving training progress.
 `--no-plots` suppresses live figure updates without suppressing metrics.
 
 ## HARP protocol and metrics
@@ -201,8 +219,11 @@ budget is 2,048 tokens to leave more room within its 8,192-token context.
 Every run begins with an empty skill body (plus SkillOpt's empty protected
 slow-update field when enabled), evaluated on its selected validation subset
 and full test split. **Fast and slow skill changes both require strictly
-higher validation accuracy; ties are rejected.** After each accepted change,
-the full test split is measured before training continues. Test outcomes never
+higher validation accuracy; ties are rejected.** At the end of each epoch, after
+fast, slow, and meta updates finish, the retained best skill is evaluated on the
+full test split **once**. If no skill change was accepted in that epoch, its
+test accuracy is reused from the previous epoch (or baseline), without any new
+test calls. Validation gating still runs for each candidate. Test outcomes never
 affect candidate generation, optimizer memory, or acceptance. Semantic-density
 scoring and skill-aware appendix extensions are disabled.
 
@@ -210,14 +231,19 @@ scoring and skill-aware appendix extensions are disabled.
   An epoch can use several successive skills, so this is not an extra pass with
   the epoch-end skill.
 - **Validation/test accuracy:** accuracy of the retained skill. Rejected
-  candidate validation accuracy is recorded separately.
-- **FAR:** accepted updates with `test_delta <= 0`, divided by accepted updates
-  with completed test measurements. It is undefined before the first measured
-  acceptance. Missing or failed evaluations never count as incorrect answers or
-  false acceptances.
+  candidate validation accuracy is recorded separately. After an intermediate
+  acceptance, test accuracy remains blank until the epoch-end measurement;
+  `last_measured_test_accuracy` in the summary preserves the latest measured score.
+- **FAR (per changed epoch):** epochs with accepted changes and
+  `test_delta <= 0`, divided by changed epochs with completed test measurements.
+  Deltas compare the retained epoch-end skill against the previous epoch's
+  retained skill (baseline for epoch one). Unchanged epochs do not enter the
+  denominator. It is undefined before the first measured changed epoch. Missing
+  or failed evaluations never count as incorrect answers or false acceptances.
 - **Gain gap:** validation gain from baseline minus test gain from baseline.
-  FAR and gain scatter count each accepted fast or slow update individually,
-  including multiple acceptances within an epoch.
+  FAR and gain scatter count one retained skill per changed epoch, even when
+  several fast or slow updates were accepted. Individual update FAR is no
+  longer measured; legacy reports retain that definition until migrated.
 
 ## Results, recovery, and plotting
 
@@ -235,26 +261,38 @@ is `val_10000`.
 | `config.json`, `manifest.json` | Resolved settings, source pin, split IDs and content hashes. |
 | `training_plan.json` | Initial and current epoch targets, plus extension history. |
 | `native/selection_eval_baseline/`, `native/steps/` | Baseline validation and per-step training/validation answers and grades. |
-| `test/baseline/`, `test/<update_event_id>/` | Full-test answers and grades at baseline and each accepted update. |
+| `test/baseline/`, `test/epoch_<NNNN>/` | Full-test answers and grades at baseline and changed epoch boundaries. |
 | `skills/` | Immutable skill snapshots. |
 | `native/` | SkillOpt reflection, patch, memory, and trainer artifacts. |
 | `native/checkpoints/` | Atomic trainer generations and their current pointer. |
 | `calls/` | Cached valid endpoint responses for resumable operations. |
 | `calls/invalid/` | Full invalid optimizer responses and validation errors; excluded from reusable caches. |
 | `metrics/events.jsonl` | Chronological baseline, individual update, and epoch events. |
-| `metrics/steps.csv`, `metrics/epochs.csv` | Update-level measurements and baseline/epoch summaries. |
+| `metrics/steps.csv`, `metrics/epochs.csv` | Per-update training/validation records; baseline and epoch-end training/validation/test metrics, reuse flags, and FAR. |
 | `metrics/run_summary.json` | Gains, FAR counts, progress, and pending measurements. |
-| `plots/` | Accuracy by epoch and update, FAR by update, accepted-gain scatter. |
+| `plots/` | Accuracy by epoch and update, `far_vs_epoch.png`, epoch-gain scatter. |
+| `migrations/epoch_end_v2/` | Original settings and per-update events when upgrading an existing run. |
 
 Checkpoints preserve incumbent/best skills, zero-valued scores, rejected-edit
 feedback, scheduler state, validation cache, and slow/meta progress. Completed
 calls and optimizer stages are reused on resume; unfinished test measurements
-finish before subsequent updates. Invalid optimizer responses are retried up to
-`api_retries + 1` times with deterministic alternate seeds, then stop the run if
+at epoch boundaries finish before the next epoch starts. No intermediate skill
+is tested just because an update was accepted. Invalid optimizer responses are
+retried up to `api_retries + 1` times with deterministic alternate seeds, then stop the run if
 none pass validation. Invalid attempts remain diagnostic artifacts; resuming
 retries the operation with a fresh deterministic seed rather than replaying its
 failed response. Infrastructure and grading failures also preserve saved state
 for diagnosis.
+
+To apply this schedule to a running job, stop that process, update the checkout,
+and use the same `skillopt resume` command and configuration. A process already
+running continues to use its loaded code until restarted. Migration archives
+the original configuration and event stream, retains all native checkpoints,
+and reuses completed test scores for retained skills. An unfinished legacy test
+is resumed only if that skill is still retained at epoch end; its existing
+`test/<update_event_id>/` directory and response cache are reused. Migration
+recomputes historical FAR per epoch. Offline aggregation keeps unmigrated
+per-update FAR and per-epoch FAR in separate groups if both are present.
 
 Regenerate metrics and plots without model calls:
 

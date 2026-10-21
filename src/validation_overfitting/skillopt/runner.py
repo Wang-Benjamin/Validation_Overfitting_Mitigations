@@ -96,7 +96,8 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         "engine": "skillopt", "protocol": PROTOCOL_VERSION, "upstream_commit": UPSTREAM_COMMIT,
         "implementation_sha256": implementation.hexdigest(),
         "trainer_sha256": hashlib.sha256((source / "_vendor" / "trainer.py").read_bytes()).hexdigest(),
-        "layout_version": 1, "model": model.name, "model_config": model.public_dict(),
+        "layout_version": 2, "test_evaluation_schedule": "epoch_end",
+        "model": model.name, "model_config": model.public_dict(),
         "resolved_api_base": model.resolved_api_base(), "dataset": dataset.name,
         "dataset_config": {"name": dataset.name, **dataset.loader_options()}, "seed": seed,
         "validation_fraction": fraction, "initial_epochs": initial_epochs, "training": training,
@@ -129,19 +130,20 @@ def native_config(config, model, seed, run_dir, plan):
         "use_gate": True, "gate_metric": "hard", "use_semantic_density": False,
         "use_skill_aware_reflection": False, "reasoning_effort": "",
         "sel_env_num": 0, "test_env_num": 0,
-        # Observer owns full-test baseline and every accepted update. Native
+        # Observer owns full-test baseline and retained epoch-end skills. Native
         # final-only evaluation would duplicate these and is disabled.
         "eval_test": False,
     }
 
 
 class ExperimentObserver:
-    """Write update-aware metrics after durable trainer commits, with resumable tests."""
+    """Record updates and test only the retained epoch-end skill, with recovery."""
 
     def __init__(self, run_dir: Path, adapter, backend, *, plot=True):
         self.run_dir, self.adapter, self.backend, self.plot = run_dir, adapter, backend, plot
         self.path = run_dir / "metrics" / "events.jsonl"
         self.events = _load_jsonl(self.path)
+        self.legacy_tests = _read(run_dir / "migrations" / "epoch_end_v2" / "test_sources.json")
         self._operation = None
 
     def close(self):
@@ -162,6 +164,11 @@ class ExperimentObserver:
 
     def _find(self, event_id):
         return next((row for row in self.events if row["event_id"] == event_id), None)
+
+    def _last_measurement(self):
+        return next(row for row in reversed(self.events)
+                    if row["record_type"] in {"baseline", "epoch"}
+                    and row.get("test_accuracy") is not None)
 
     def _test(self, event_id, skill):
         context = self.backend.operation(f"measurement/{event_id}") if self.backend else nullcontext()
@@ -190,66 +197,96 @@ class ExperimentObserver:
                 "validation_fraction": settings["validation_fraction"],
                 "validation_size": manifest["validation_size"],
                 "validation_accuracy": validation_accuracy, "test_accuracy": None,
+                "measurement_complete": False, "test_evaluated": False,
+                "test_reused": False, "test_source_event_id": "baseline",
                 "train_accuracy": None, "cumulative_validation_evaluations": manifest["validation_size"],
             }
             self.events.append(event)
             self._flush()
         if event["test_accuracy"] is None:
+            print("[test baseline] evaluating full test split", flush=True)
             event["test_accuracy"] = self._test("baseline", skill)
+            event.update(measurement_complete=True, test_evaluated=True,
+                         test_reused=False, test_source_event_id="baseline")
             self._flush()
+            print(f"[test baseline] accuracy={event['test_accuracy']:.4f}", flush=True)
 
     def _update(self, event_id, record, skill, epoch, step, update_type):
         event = self._find(event_id)
-        if event is not None and (not event["accepted"] or event.get("test_accuracy") is not None):
+        if event is not None:
             return
-        if event is None:
-            previous = self.events[-1]
-            accepted = record.get("action") in {"accept", "accept_new_best"}
-            version = previous["skill_version"] + int(accepted)
-            if accepted:
-                skill_path = self._save_skill(version, skill)
-            else:
-                skill_path = previous["skill_path"]
-            validation_accuracy = record.get("current_score")
-            if validation_accuracy is None:
-                validation_accuracy = record.get("selection_hard") if accepted else previous["validation_accuracy"]
-            native_eval = (self.run_dir / "native" / "steps" / f"step_{step:04d}" / "selection_eval"
-                           if update_type == "fast" else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}" / "selection_eval")
-            validation_count = _read(self.run_dir / "manifest.json")["validation_size"] if native_eval.exists() else 0
-            event = {
-                "event_id": event_id, "record_type": "update", "epoch": epoch, "step": step,
-                "update_type": update_type, "accepted": accepted, "action": record.get("action"),
-                "skill_version": version, "skill_path": skill_path,
-                "train_accuracy": record.get("rollout_hard"),
-                "candidate_validation_accuracy": record.get("selection_hard"),
-                "validation_accuracy": validation_accuracy,
-                "validation_delta": validation_accuracy - previous["validation_accuracy"] if accepted else None,
-                "previous_test_accuracy": previous["test_accuracy"],
-                "test_accuracy": None if accepted else previous["test_accuracy"], "test_delta": None,
-                "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
-            }
-            self.events.append(event)
-            self._flush()
-        if event["accepted"]:
-            event["test_accuracy"] = self._test(event_id, skill)
-            event["test_delta"] = event["test_accuracy"] - event["previous_test_accuracy"]
-            self._flush()
+        previous = self.events[-1]
+        measured = self._last_measurement()
+        accepted = record.get("action") in {"accept", "accept_new_best"}
+        version = previous["skill_version"] + int(accepted)
+        skill_path = self._save_skill(version, skill) if accepted else previous["skill_path"]
+        validation_accuracy = record.get("current_score")
+        if validation_accuracy is None:
+            validation_accuracy = record.get("selection_hard") if accepted else previous["validation_accuracy"]
+        native_eval = (self.run_dir / "native" / "steps" / f"step_{step:04d}" / "selection_eval"
+                       if update_type == "fast" else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}" / "selection_eval")
+        validation_count = _read(self.run_dir / "manifest.json")["validation_size"] if native_eval.exists() else 0
+        same_skill = version == measured["skill_version"]
+        event = {
+            "event_id": event_id, "record_type": "update", "epoch": epoch, "step": step,
+            "update_type": update_type, "accepted": accepted, "action": record.get("action"),
+            "skill_version": version, "skill_path": skill_path,
+            "train_accuracy": record.get("rollout_hard"),
+            "candidate_validation_accuracy": record.get("selection_hard"),
+            "validation_accuracy": validation_accuracy,
+            "validation_delta": validation_accuracy - previous["validation_accuracy"] if accepted else None,
+            "previous_test_accuracy": measured["test_accuracy"],
+            "test_accuracy": measured["test_accuracy"] if same_skill else None,
+            "test_delta": None, "test_evaluated": False, "test_reused": same_skill,
+            "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
+            "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
+        }
+        self.events.append(event)
+        self._flush()
 
     def _epoch(self, epoch, step):
         event_id = f"epoch_{epoch:04d}"
-        if self._find(event_id):
+        event = self._find(event_id)
+        if event is not None and event.get("measurement_complete"):
             return
-        history = _read_native_history(self.run_dir)
-        rows = [row for row in history if row["epoch"] == epoch]
-        n = sum(row.get("rollout_n", 0) for row in rows)
-        correct = sum(round(row.get("rollout_hard", 0) * row.get("rollout_n", 0)) for row in rows)
-        self.events.append({
-            **self.events[-1], "record_type": "epoch", "event_id": event_id,
-            "epoch": epoch, "step": step, "accepted": False,
-            "train_accuracy": correct / n if n else None, "training_examples": n,
-            "validation_delta": None, "test_delta": None,
-        })
+        if event is None:
+            previous = self._last_measurement()
+            retained = self.events[-1]
+            accepted = sum(row["record_type"] == "update" and row["epoch"] == epoch
+                           and bool(row.get("accepted")) for row in self.events)
+            rows = [row for row in _read_native_history(self.run_dir) if row["epoch"] == epoch]
+            n = sum(row.get("rollout_n", 0) for row in rows)
+            correct = sum(round(row.get("rollout_hard", 0) * row.get("rollout_n", 0)) for row in rows)
+            source = self.legacy_tests.get(retained["skill_path"], {})
+            event = {
+                **retained, "record_type": "epoch", "event_id": event_id,
+                "epoch": epoch, "step": step, "update_type": None, "action": None,
+                "accepted": bool(accepted), "accepted_update_count": accepted,
+                "candidate_validation_accuracy": None,
+                "train_accuracy": correct / n if n else None, "training_examples": n,
+                "validation_delta": retained["validation_accuracy"] - previous["validation_accuracy"] if accepted else None,
+                "previous_test_accuracy": previous["test_accuracy"],
+                "test_accuracy": None if accepted else previous["test_accuracy"],
+                "test_delta": None, "test_evaluated": False, "test_reused": not accepted,
+                "measurement_complete": not accepted,
+                "test_source_event_id": source.get("event_id", event_id) if accepted
+                    else previous.get("test_source_event_id", previous["event_id"]),
+            }
+            self.events.append(event)
+            self._flush()
+            if not accepted:
+                print(f"[test epoch {epoch}] no accepted changes; reusing accuracy={event['test_accuracy']:.4f}", flush=True)
+                return
+        skill = (self.run_dir / event["skill_path"]).read_text(encoding="utf-8")
+        source = self.legacy_tests.get(event["skill_path"], {})
+        result = source.get("test_accuracy")
+        if result is None:
+            print(f"[test epoch {epoch}] evaluating retained best skill v{event['skill_version']} on full test split", flush=True)
+            result = self._test(event["test_source_event_id"], skill)
+        event.update(test_accuracy=result, test_delta=result - event["previous_test_accuracy"],
+                     test_evaluated=True, measurement_complete=True)
         self._flush()
+        print(f"[test epoch {epoch}] accuracy={result:.4f}", flush=True)
 
     def __call__(self, event, **payload):
         if event == "stage":
@@ -334,10 +371,9 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
         if existing and epochs is not None and epochs != initial:
             raise ValueError("Cannot change initial epochs of an existing run; use skillopt extend")
         settings = _settings(config, model, dataset, seed, fraction, initial)
-        if existing and existing != settings:
-            raise ValueError(f"Existing SkillOpt configuration differs: {run_dir}; use a new output_dir")
         with run_lock(run_dir):
-            _save_immutable_json(run_dir / "config.json", settings)
+            from .migration import prepare_run
+            prepare_run(run_dir, settings)
             key = (dataset.name, seed, _stable_hash(dataset.loader_options()))
             if key not in bundles:
                 bundles[key] = load_dataset_bundle(dataset.name, seed, **dataset.loader_options())
@@ -393,7 +429,10 @@ def estimate(config: SkillOptConfig, filters=None):
             "test_size": len(bundle.test), "train_examples_per_epoch": n,
             "steps_per_epoch": steps, "target_epochs": target, "completed_epochs": completed,
             "target_predictions_per_epoch_before_test": n + steps * validation_size,
-            "test_predictions_per_accepted_update": len(bundle.test),
+            "test_evaluation_schedule": "epoch_end",
+            "test_predictions_per_changed_epoch": len(bundle.test),
+            "test_predictions_per_unchanged_epoch": 0,
+            "max_epoch_test_predictions": target * len(bundle.test),
             "baseline_target_predictions": validation_size + len(bundle.test),
             "validation_predictions_per_slow_candidate": validation_size if config.use_slow_update else 0,
             "note": "Excludes optimizer calls and slow/meta training probes; unchanged candidates can reuse validation scores.",

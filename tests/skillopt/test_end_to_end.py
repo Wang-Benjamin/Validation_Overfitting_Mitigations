@@ -89,6 +89,11 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     assert summary["final_test_accuracy"] == 0
     assert summary["accepted_updates"] == summary["far_denominator"] == 1
     assert summary["far_rate"] == 1
+    def test_requests():
+        return [request for role, request in requests if role == "target"
+                and request["messages"][-1]["content"].startswith("test problem")]
+
+    assert len(test_requests()) == 2 * len(bundle.test)  # Baseline and changed epoch one only.
     optimizer_inputs = [json.dumps(request["messages"]) for role, request in requests if role == "optimizer"]
     assert all("test problem" not in content and "validation problem" not in content for content in optimizer_inputs)
     assert any("TRAINING_ONLY_SOLUTION" in content for content in optimizer_inputs)
@@ -101,4 +106,5 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     assert len(requests) == calls  # even preflight completions are reusable
     extended = runner.execute(config, action="extend", additional_epochs=1, plot=False)[0]
     assert extended["completed_epochs"] == extended["target_epochs"] == 3
+    assert len(test_requests()) == 2 * len(bundle.test)  # Epochs two and three reuse test accuracy.
     assert all(secret not in path.read_text() for path in tmp_path.rglob("*.json"))

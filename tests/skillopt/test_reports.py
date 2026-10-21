@@ -9,12 +9,13 @@ from validation_overfitting.skillopt.reports import (
 )
 
 
-def make_run(root: Path, *, seed=0, fraction=0.25, events=None):
+def make_run(root: Path, *, seed=0, fraction=0.25, events=None, epoch_end=False):
     run = root / "harp" / "skillopt" / "qwen" / f"val_{round(fraction * 10000)}" / f"seed_{seed}"
     (run / "metrics").mkdir(parents=True)
     (run / "config.json").write_text(json.dumps({
         "engine": "skillopt", "dataset": "harp", "model": "qwen", "seed": seed,
         "validation_fraction": fraction, "initial_epochs": 8,
+        **({"test_evaluation_schedule": "epoch_end"} if epoch_end else {}),
     }))
     (run / "training_plan.json").write_text(json.dumps({"initial_epochs": 8, "target_epochs": 16, "extensions": [{"additional_epochs": 8}]}))
     rows = [dict(record_type="baseline", event_id="baseline", epoch=0, step=0,
@@ -127,3 +128,49 @@ def test_corrupt_event_stream_and_duplicate_ids_fail_explicitly(tmp_path):
     (run / "metrics" / "events.jsonl").write_text('{"record_type":')
     with pytest.raises(ValueError, match="Invalid JSON"):
         write_metrics(run)
+
+
+def test_epoch_far_counts_one_retained_skill_and_skips_unchanged_or_pending_epochs(tmp_path):
+    first = update("fast", test=None, test_delta=None)
+    second = update("slow", validation=0.5, test=None, test_delta=None)
+    first_epoch = dict(record_type="epoch", event_id="epoch-1", epoch=1, step=2,
+                       accepted=True, accepted_update_count=2, measurement_complete=True,
+                       validation_accuracy=0.5, test_accuracy=0.4, validation_delta=0.3, test_delta=0.1)
+    unchanged = dict(first_epoch, event_id="epoch-2", epoch=2, accepted=False,
+                     accepted_update_count=0, test_delta=None, validation_delta=None, test_reused=True)
+    pending = dict(first_epoch, event_id="epoch-3", epoch=3, measurement_complete=False,
+                   test_accuracy=None, test_delta=None, validation_accuracy=0.6)
+    run = make_run(tmp_path, epoch_end=True, events=[first, second, first_epoch, unchanged, pending])
+    summary = run_summary(run)
+    assert summary["far_unit"] == "epoch"
+    assert summary["accepted_updates"] == 2
+    assert summary["changed_epochs"] == 2
+    assert summary["measured_changed_epochs"] == summary["far_denominator"] == 1
+    assert summary["far_numerator"] == 0
+    assert summary["pending_test_evaluations"] == 1
+    assert summary["completed_epochs"] == 2
+    assert summary["final_test_accuracy"] is None
+    assert summary["last_measured_test_accuracy"] == 0.4
+    assert [row["far_denominator"] for row in event_rows(run)] == [0, 0, 0, 1, 1, 1]
+    paths = plot_run(run)
+    assert len(paths) == 4
+    assert "far_vs_epoch.png" in {path.name for path in paths}
+    write_metrics(run)
+    with (run / "metrics" / "epochs.csv").open() as stream:
+        epochs = list(csv.DictReader(stream))
+    assert epochs[2]["test_reused"] == "True"
+    assert epochs[3]["test_accuracy"] == ""
+
+
+def test_legacy_and_epoch_far_are_aggregated_separately(tmp_path):
+    make_run(tmp_path, seed=0, events=[update("legacy")])
+    end = dict(record_type="epoch", event_id="epoch-1", epoch=1, accepted=True,
+               measurement_complete=True, validation_accuracy=0.5, test_accuracy=0.4,
+               validation_delta=0.3, test_delta=0.1)
+    make_run(tmp_path, seed=1, epoch_end=True, events=[end])
+    paths = aggregate_directory(tmp_path)
+    reports = [json.loads(path.read_text()) for path in paths if path.name == "aggregate.json"]
+    assert {report["far_unit"] for report in reports} == {"update", "epoch"}
+    assert len(reports) == 2
+    assert all(len(report["fractions"]["0.25"]["runs"]) == 1 for report in reports)
+    assert {path.parent.name for path in paths} == {"far_per_update", "far_per_epoch"}

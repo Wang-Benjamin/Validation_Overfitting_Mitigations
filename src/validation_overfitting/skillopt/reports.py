@@ -1,8 +1,7 @@
-"""Offline, update-aware reporting for SkillOpt experiments.
+"""Offline reporting for SkillOpt experiments, including legacy measurements.
 
-The event stream is authoritative. In particular, an accepted update awaiting
-its test pass is not a measured false acceptance, and rejected candidates do
-not replace the retained skill's accuracies.
+The event stream is authoritative. Pending epoch-end tests do not contribute
+to FAR, and intermediate unmeasured skills have no current test accuracy.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ EVENT_COLUMNS = [
     "event_id", "record_type", "epoch", "step", "update_index", "update_type", "accepted",
     "skill_version", "train_accuracy", "candidate_validation_accuracy", "validation_accuracy",
     "test_accuracy", "validation_delta", "test_delta", "validation_gain", "test_gain", "gain_gap",
+    "accepted_update_count", "measurement_complete", "test_evaluated", "test_reused", "test_source_event_id", "far_unit",
     "far_numerator", "far_denominator", "far_rate", "cumulative_validation_evaluations",
 ]
 SUMMARY_METRICS = (
@@ -48,6 +48,7 @@ def _csv(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> bytes:
 def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
     """Read chronological records and derive gains and measured cumulative FAR."""
 
+    epoch_end = _json(Path(run_dir) / "config.json").get("test_evaluation_schedule") == "epoch_end"
     events = _load_jsonl(Path(run_dir) / "metrics" / "events.jsonl")
     baseline = next((event for event in events if event.get("record_type") == "baseline"), None)
     seen: set[str] = set()
@@ -63,8 +64,10 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             seen.add(str(event_id))
         if row.get("record_type") == "update":
             update_index += 1
+        if row.get("record_type") == ("epoch" if epoch_end else "update"):
             if row.get("accepted") and row.get("test_delta") is not None:
                 measured.append(row)
+        row["far_unit"] = "epoch" if epoch_end else "update"
         row["update_index"] = update_index
         far = false_acceptance_rate(measured)
         row.update({f"far_{key}": value for key, value in far.to_dict().items()})
@@ -89,9 +92,15 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
     final = rows[-1] if rows else {}
     epochs = [row for row in rows if row.get("record_type") == "epoch"]
     updates = [row for row in rows if row.get("record_type") == "update"]
-    completed = max((int(row.get("epoch", 0)) for row in epochs), default=0)
+    epoch_end = config.get("test_evaluation_schedule") == "epoch_end"
+    completed = max((int(row.get("epoch", 0)) for row in epochs
+                     if not epoch_end or row.get("measurement_complete")), default=0)
     target = plan.get("target_epochs", config.get("initial_epochs", config.get("epochs")))
-    pending = sum(bool(row.get("accepted")) and row.get("test_delta") is None for row in updates)
+    pending = (sum(row.get("test_accuracy") is None for row in rows
+                   if row.get("record_type") in {"baseline", "epoch"}) if epoch_end else
+               sum(bool(row.get("accepted")) and row.get("test_delta") is None for row in updates))
+    measured = [row for row in rows if (not epoch_end or row.get("record_type") in {"baseline", "epoch"})
+                and row.get("test_accuracy") is not None]
     return {
         "engine": "skillopt", "dataset": config.get("dataset", manifest.get("dataset", "harp")),
         "model": config.get("model"), "seed": config.get("seed"),
@@ -105,9 +114,15 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "baseline_test_accuracy": baseline.get("test_accuracy"),
         "final_validation_accuracy": final.get("validation_accuracy"),
         "final_test_accuracy": final.get("test_accuracy"),
+        "last_measured_test_accuracy": measured[-1]["test_accuracy"] if measured else None,
+        "test_evaluation_schedule": "epoch_end" if epoch_end else "accepted_update",
+        "far_unit": "epoch" if epoch_end else "update",
         "validation_gain": final.get("validation_gain"), "test_gain": final.get("test_gain"),
         "gain_gap": final.get("gain_gap"), "accepted_updates": sum(bool(row.get("accepted")) for row in updates),
-        "measured_accepted_updates": final.get("far_denominator", 0), "pending_test_evaluations": pending,
+        **({"changed_epochs": sum(bool(row.get("accepted")) for row in epochs),
+            "measured_changed_epochs": final.get("far_denominator", 0)} if epoch_end else
+           {"measured_accepted_updates": final.get("far_denominator", 0)}),
+        "pending_test_evaluations": pending,
         "far_numerator": final.get("far_numerator", 0), "far_denominator": final.get("far_denominator", 0),
         "far_rate": final.get("far_rate"),
         "cumulative_validation_evaluations": final.get("cumulative_validation_evaluations", 0),
@@ -168,10 +183,13 @@ def plot_run(run_dir: str | Path) -> list[Path]:
             ("validation_accuracy", "Retained validation", "#e08522"),
             ("test_accuracy", "Retained test", "#33805b"),
         ):
-            # NaNs preserve gaps when an accepted update's test pass is pending.
-            if any(row.get(key) is not None for row in selected):
-                ax.plot([row.get(xkey, 0) for row in selected],
-                        [row.get(key) if row.get(key) is not None else float("nan") for row in selected],
+            points = selected
+            if summary["far_unit"] == "epoch" and xkey == "update_index" and key == "test_accuracy":
+                points = [row for row in rows if row.get("record_type") in {"baseline", "epoch"}]
+            # NaNs preserve gaps while a measurement is pending.
+            if any(row.get(key) is not None for row in points):
+                ax.plot([row.get(xkey, 0) for row in points],
+                        [row.get(key) if row.get(key) is not None else float("nan") for row in points],
                         marker="o", label=title, color=color)
         ax.set(xlabel=xlabel, ylabel="Accuracy", ylim=(-0.03, 1.03), title=label)
         ax.grid(alpha=0.25)
@@ -179,16 +197,18 @@ def plot_run(run_dir: str | Path) -> list[Path]:
             ax.legend()
         save(fig, filename)
 
-    updates = [row for row in rows if row.get("record_type") == "update"]
+    epoch_end = summary["far_unit"] == "epoch"
+    updates = [row for row in rows if row.get("record_type") == ("epoch" if epoch_end else "update")]
+    xkey, unit = ("epoch", "Epoch") if epoch_end else ("update_index", "Optimization update")
     fig, ax = plt.subplots(figsize=(8, 4.5), constrained_layout=True)
     measured = [row for row in updates if row.get("far_rate") is not None]
     if measured:
-        ax.plot([row["update_index"] for row in measured], [row["far_rate"] for row in measured], marker="o", color="#a43b43")
+        ax.plot([row[xkey] for row in measured], [row["far_rate"] for row in measured], marker="o", color="#a43b43")
     else:
-        ax.text(0.5, 0.5, "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
-    ax.set(xlabel="Optimization update", ylabel="False acceptance rate", ylim=(-0.03, 1.03), title=label)
+        ax.text(0.5, 0.5, "No measured changed epochs" if epoch_end else "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
+    ax.set(xlabel=unit, ylabel="False acceptance rate", ylim=(-0.03, 1.03), title=label)
     ax.grid(alpha=0.25)
-    save(fig, "far_vs_step.png")
+    save(fig, "far_vs_epoch.png" if epoch_end else "far_vs_step.png")
 
     fig, ax = plt.subplots(figsize=(6, 5), constrained_layout=True)
     accepted = [row for row in updates if row.get("accepted") and row.get("validation_delta") is not None and row.get("test_delta") is not None]
@@ -196,14 +216,15 @@ def plot_run(run_dir: str | Path) -> list[Path]:
         xs, ys = [row["validation_delta"] for row in accepted], [row["test_delta"] for row in accepted]
         ax.scatter(xs, ys, color="#2864a8")
         for row, x, y in zip(accepted, xs, ys):
-            ax.annotate(str(row["update_index"]), (x, y), xytext=(4, 4), textcoords="offset points", fontsize=8)
+            ax.annotate(str(row[xkey]), (x, y), xytext=(4, 4), textcoords="offset points", fontsize=8)
         low, high = min(xs + ys + [0]), max(xs + ys + [0])
         ax.plot([low, high], [low, high], "--", color="#777777")
     else:
-        ax.text(0.5, 0.5, "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
+        ax.text(0.5, 0.5, "No measured changed epochs" if epoch_end else "No measured accepted updates", ha="center", va="center", transform=ax.transAxes)
     ax.axhline(0, color="#aaaaaa", linewidth=0.8)
     ax.axvline(0, color="#aaaaaa", linewidth=0.8)
-    ax.set(xlabel="Per-update validation gain", ylabel="Per-update test gain", title=label)
+    gain_unit = "Per-epoch" if epoch_end else "Per-update"
+    ax.set(xlabel=f"{gain_unit} validation gain", ylabel=f"{gain_unit} test gain", title=label)
     ax.grid(alpha=0.25)
     save(fig, "validation_vs_test_gain.png")
     return written
@@ -222,14 +243,14 @@ def aggregate_directory(root: str | Path) -> list[Path]:
     """
 
     root = Path(root)
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for run_dir in _run_dirs(root):
         write_metrics(run_dir)
         summary = run_summary(run_dir)
         if summary["baseline_validation_accuracy"] is not None:
-            groups[(str(summary["dataset"]), str(summary["model"]))].append(summary)
+            groups[(str(summary["dataset"]), str(summary["model"]), summary["far_unit"])].append(summary)
     written = []
-    for (dataset, model), summaries in sorted(groups.items()):
+    for (dataset, model, far_unit), summaries in sorted(groups.items()):
         by_fraction: dict[float, list[dict[str, Any]]] = defaultdict(list)
         for summary in summaries:
             by_fraction[float(summary["validation_fraction"])].append(summary)
@@ -244,13 +265,16 @@ def aggregate_directory(root: str | Path) -> list[Path]:
                                "rate": numerator / denominator if denominator else None},
             }
             csv_rows.append({"dataset": dataset, "method": "skillopt", "model": model,
+                             "far_unit": far_unit,
                              "validation_fraction": fraction, "runs": len(runs),
                              **{f"{name}_{stat}": value for name, stats in metrics.items() for stat, value in stats.items()},
                              "far_pooled_numerator": numerator, "far_pooled_denominator": denominator,
                              "far_pooled_rate": numerator / denominator if denominator else None})
         destination = root / "summary" / _file_slug(dataset) / "skillopt" / _file_slug(model)
+        if sum(key[:2] == (dataset, model) for key in groups) > 1:
+            destination /= f"far_per_{far_unit}"
         written.extend([
-            _atomic_write(destination / "aggregate.json", _json_bytes({"dataset": dataset, "method": "skillopt", "model": model, "fractions": fractions})),
+            _atomic_write(destination / "aggregate.json", _json_bytes({"dataset": dataset, "method": "skillopt", "model": model, "far_unit": far_unit, "fractions": fractions})),
             _atomic_write(destination / "summary.csv", _csv(csv_rows, list(csv_rows[0]))),
         ])
     return written
