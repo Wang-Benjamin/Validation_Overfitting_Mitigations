@@ -21,6 +21,7 @@ from ..datasets.harp import INSTRUCTION
 from ..datasets.splits import training_subset
 from ..evaluation.grading import grade_many
 from ..utils.io import _atomic_write, _json_bytes
+from .text_integrity import validate_generated_text
 from .context import ContextBudgetError, OptimizerResponseError, fit_reflection_item
 
 
@@ -138,6 +139,7 @@ class HarpAdapter(EnvAdapter):
         return self.build_env_from_batch(self.dataloader.build_eval_batch(env_num, split, seed, **kwargs))
 
     def rollout(self, env_manager: HarpEnvironment, skill_content: str, out_dir: str, **kwargs) -> list[dict]:
+        validate_generated_text(skill_content, field="$.skill")
         from skillopt.model import chat_target
 
         items = list(env_manager)
@@ -216,6 +218,8 @@ class HarpAdapter(EnvAdapter):
             return []
         if any(row.get("split") != "train" for row in results):
             raise ValueError("Only training rollouts may enter SkillOpt reflection")
+        validate_generated_text(skill_content, field="$.skill")
+        validate_generated_text(kwargs.get("meta_skill_context", ""), field="$.meta_memory")
         import skillopt.gradient.reflect as shared
         from skillopt.optimizer.meta_skill import format_meta_skill_context
 
@@ -299,6 +303,7 @@ class HarpAdapter(EnvAdapter):
                 for edit in patch["edits"]:
                     if not isinstance(edit, dict) or edit.get("op") not in {"append", "insert_after", "replace", "delete"}:
                         raise OptimizerResponseError("Analyst returned a malformed edit operation")
+                validate_generated_text(parsed, field="$.analyst")
                 return response, usage
             except Exception as exc:
                 with errors_lock:
@@ -317,7 +322,14 @@ class HarpAdapter(EnvAdapter):
                 cached = json.loads(path.read_text(encoding="utf-8"))
                 if cached.get("input_hash") != fingerprint:
                     raise ValueError(f"Reflection inputs differ from saved patch {path}")
-                return cached["result"]
+                try:
+                    validate_generated_text(cached["result"], field="$.cached_patch")
+                except OptimizerResponseError as error:
+                    invalid = patches_dir / "invalid" / f"{tag}_{hashlib.sha256(path.read_bytes()).hexdigest()}.json"
+                    _atomic_write(invalid, _json_bytes({"cached_patch": cached, "validation_error": str(error)}))
+                    path.unlink()
+                else:
+                    return cached["result"]
             for row in group:
                 persist(row)
             method = shared.run_error_analyst_minibatch if kind == "failure" else shared.run_success_analyst_minibatch
@@ -329,6 +341,7 @@ class HarpAdapter(EnvAdapter):
                     update_mode="patch", skill_aware_reflection=False)
             if result is None:
                 raise OptimizerResponseError(f"Analyst returned no usable patch for {tag}; inspect full call artifacts")
+            validate_generated_text(result, field="$.analyst_result")
             _atomic_write(path, _json_bytes({"input_hash": fingerprint, "result": result}))
             return result
 

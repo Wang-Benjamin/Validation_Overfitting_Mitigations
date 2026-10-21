@@ -11,6 +11,7 @@ import uuid
 
 from ..utils.io import _atomic_write, _json_bytes
 from . import UPSTREAM_COMMIT
+from .text_integrity import validate_generated_text
 
 
 def check_dependency() -> None:
@@ -45,9 +46,9 @@ def save_runtime_snapshot(out_root: str, state: dict) -> None:
     Completed expensive calls are cached elsewhere and survive a rollback.
     """
     root = Path(out_root)
-    current = Path(state["current_skill_path"]).read_text(encoding="utf-8")
+    current = Path(state["current_skill_path"]).read_bytes().decode("utf-8")
     best_path = Path(state["best_skill_path"])
-    best = best_path.read_text(encoding="utf-8") if best_path.exists() else current
+    best = best_path.read_bytes().decode("utf-8") if best_path.exists() else current
     history_path = root / "history.json"
     history = json.loads(history_path.read_text()) if history_path.exists() else []
     boundary = {}
@@ -58,6 +59,7 @@ def save_runtime_snapshot(out_root: str, state: dict) -> None:
         "schema": 1, "state": state, "current_skill": current, "best_skill": best,
         "history": history, "boundary_records": boundary,
     }
+    validate_generated_text(generation, field="$.checkpoint")
     payload = _json_bytes(generation)
     digest = hashlib.sha256(payload).hexdigest()
     relative = Path("checkpoints") / "generations" / f"{uuid.uuid4().hex}.json"
@@ -82,6 +84,7 @@ def restore_runtime_snapshot(out_root: str | Path) -> dict | None:
     if hashlib.sha256(payload).hexdigest() != reference["sha256"]:
         raise ValueError("SkillOpt checkpoint checksum mismatch")
     snapshot = json.loads(payload)
+    validate_generated_text(snapshot, field="$.checkpoint")
     state = snapshot["state"]
     # Native paths are rebuilt from this run, so copied result folders resume.
     step = int(state["last_completed_step"])

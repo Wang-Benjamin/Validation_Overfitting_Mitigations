@@ -32,4 +32,4 @@ lr_scheduler: cosine
 slow_update_samples: 4
 use_slow_update: true
 use_meta_skill: true
-output_dir: runs_skillopt_smoke
+output_dir: runs_skillopt_smoke_v7

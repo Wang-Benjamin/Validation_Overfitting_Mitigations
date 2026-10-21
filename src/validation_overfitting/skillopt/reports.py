@@ -24,6 +24,8 @@ EVENT_COLUMNS = [
     "test_accuracy", "validation_delta", "test_delta", "validation_gain", "test_gain", "gain_gap",
     "accepted_update_count", "measurement_complete", "test_evaluated", "test_reused", "test_source_event_id", "far_unit",
     "far_numerator", "far_denominator", "far_rate", "cumulative_validation_evaluations",
+    "action", "previous_validation_accuracy", "candidate_validation_delta", "candidate_hash",
+    "candidate_repeated", "validation_cache_hit", "generated_edit_count", "selected_edit_count",
 ]
 SUMMARY_METRICS = (
     "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",
@@ -82,6 +84,47 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
+def proposal_outcomes(rows: Sequence[Mapping[str, Any]]) -> dict:
+    """Separate validation decisions from skips; missing legacy data stays unknown."""
+    result = {}
+    for kind in ("fast", "slow", "all"):
+        selected = [row for row in rows if row.get("record_type") == "update"
+                    and (kind == "all" or row.get("update_type", "fast") == kind)]
+        counts = {key: 0 for key in ("accepted", "rejected", "tied", "worse", "skipped",
+                                    "unclassified", "cached_candidates", "repeated_candidates")}
+        hashes = set()
+        for row in selected:
+            action, score = row.get("action"), row.get("candidate_validation_accuracy")
+            if row.get("accepted"):
+                counts["accepted"] += 1
+            elif action and action.startswith("skip"):
+                counts["skipped"] += 1
+            elif action == "reject" or score is not None:
+                counts["rejected"] += 1
+                delta = row.get("candidate_validation_delta")
+                if delta is None and score is not None and row.get("validation_accuracy") is not None:
+                    delta = score - row["validation_accuracy"]
+                if delta is not None:
+                    counts["tied" if abs(delta) < 1e-12 else "worse" if delta < 0 else "unclassified"] += 1
+            else:
+                counts["unclassified"] += 1
+            counts["cached_candidates"] += int(row.get("validation_cache_hit") is True)
+            fingerprint = row.get("candidate_hash")
+            counts["repeated_candidates"] += int(row.get("candidate_repeated") is True
+                                                 or bool(fingerprint and fingerprint in hashes))
+            if fingerprint:
+                hashes.add(fingerprint)
+        denominator = counts["accepted"] + counts["rejected"]
+        if selected and not any(row.get("validation_cache_hit") is not None for row in selected):
+            counts["cached_candidates"] = None
+        if selected and not hashes and not any(row.get("candidate_repeated") is not None for row in selected):
+            counts["repeated_candidates"] = None
+        result[kind] = {"updates": len(selected), **counts, "evaluated_candidates": denominator,
+                        "acceptance_rate": counts["accepted"] / denominator if denominator else None,
+                        "unique_candidate_hashes": len(hashes) if hashes else None}
+    return result
+
+
 def run_summary(run_dir: str | Path) -> dict[str, Any]:
     """Summarize completed and partial runs without loading a model or dataset."""
 
@@ -101,8 +144,10 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
                sum(bool(row.get("accepted")) and row.get("test_delta") is None for row in updates))
     measured = [row for row in rows if (not epoch_end or row.get("record_type") in {"baseline", "epoch"})
                 and row.get("test_accuracy") is not None]
+    outcomes = proposal_outcomes(rows)
     return {
         "engine": "skillopt", "dataset": config.get("dataset", manifest.get("dataset", "harp")),
+        "protocol": config.get("protocol", "legacy_unspecified"),
         "model": config.get("model"), "seed": config.get("seed"),
         "validation_fraction": config.get("validation_fraction"),
         "validation_size": baseline.get("validation_size", manifest.get("validation_size")),
@@ -126,6 +171,8 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "far_numerator": final.get("far_numerator", 0), "far_denominator": final.get("far_denominator", 0),
         "far_rate": final.get("far_rate"),
         "cumulative_validation_evaluations": final.get("cumulative_validation_evaluations", 0),
+        "proposal_outcomes": outcomes,
+        "acceptance_rate": outcomes["all"]["acceptance_rate"],
     }
 
 
@@ -192,8 +239,13 @@ def plot_run(run_dir: str | Path) -> list[Path]:
                         [row.get(key) if row.get(key) is not None else float("nan") for row in points],
                         marker="o", label=title, color=color)
         ax.set(xlabel=xlabel, ylabel="Accuracy", ylim=(-0.03, 1.03), title=label)
+        if xkey == "update_index":
+            candidates = [row for row in selected if row.get("candidate_validation_accuracy") is not None]
+            if candidates:
+                ax.scatter([row[xkey] for row in candidates], [row["candidate_validation_accuracy"] for row in candidates],
+                           label="Candidate validation", marker="x", color="#b44a76", alpha=0.7)
         ax.grid(alpha=0.25)
-        if ax.lines:
+        if ax.lines or ax.collections:
             ax.legend()
         save(fig, filename)
 
@@ -243,14 +295,14 @@ def aggregate_directory(root: str | Path) -> list[Path]:
     """
 
     root = Path(root)
-    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for run_dir in _run_dirs(root):
         write_metrics(run_dir)
         summary = run_summary(run_dir)
         if summary["baseline_validation_accuracy"] is not None:
-            groups[(str(summary["dataset"]), str(summary["model"]), summary["far_unit"])].append(summary)
+            groups[(str(summary["dataset"]), str(summary["model"]), summary["protocol"], summary["far_unit"])].append(summary)
     written = []
-    for (dataset, model, far_unit), summaries in sorted(groups.items()):
+    for (dataset, model, protocol, far_unit), summaries in sorted(groups.items()):
         by_fraction: dict[float, list[dict[str, Any]]] = defaultdict(list)
         for summary in summaries:
             by_fraction[float(summary["validation_fraction"])].append(summary)
@@ -265,33 +317,39 @@ def aggregate_directory(root: str | Path) -> list[Path]:
                                "rate": numerator / denominator if denominator else None},
             }
             csv_rows.append({"dataset": dataset, "method": "skillopt", "model": model,
-                             "far_unit": far_unit,
+                             "far_unit": far_unit, "protocol": protocol,
                              "validation_fraction": fraction, "runs": len(runs),
                              **{f"{name}_{stat}": value for name, stats in metrics.items() for stat, value in stats.items()},
                              "far_pooled_numerator": numerator, "far_pooled_denominator": denominator,
                              "far_pooled_rate": numerator / denominator if denominator else None})
         destination = root / "summary" / _file_slug(dataset) / "skillopt" / _file_slug(model)
         if sum(key[:2] == (dataset, model) for key in groups) > 1:
+            if len({key[2] for key in groups if key[:2] == (dataset, model)}) > 1:
+                destination /= _file_slug(protocol)
             destination /= f"far_per_{far_unit}"
         written.extend([
-            _atomic_write(destination / "aggregate.json", _json_bytes({"dataset": dataset, "method": "skillopt", "model": model, "far_unit": far_unit, "fractions": fractions})),
+            _atomic_write(destination / "aggregate.json", _json_bytes({"dataset": dataset, "method": "skillopt", "model": model, "protocol": protocol, "far_unit": far_unit, "fractions": fractions})),
             _atomic_write(destination / "summary.csv", _csv(csv_rows, list(csv_rows[0]))),
         ])
     return written
 
 
 def _comparison_plots(run_dirs: Sequence[Path], destination: Path) -> list[Path]:
-    grouped: dict[tuple[str, str], list[tuple[dict[str, Any], list[dict[str, Any]]]]] = defaultdict(list)
+    grouped: dict[tuple[str, str, str, str], list[tuple[dict[str, Any], list[dict[str, Any]]]]] = defaultdict(list)
     for run_dir in run_dirs:
         summary = run_summary(run_dir)
         if summary.get("gain_gap") is not None:
-            grouped[(str(summary["dataset"]), str(summary["model"]))].append((summary, event_rows(run_dir)))
+            grouped[(str(summary["dataset"]), str(summary["model"]), summary["protocol"], summary["far_unit"])].append((summary, event_rows(run_dir)))
     if not grouped:
         return []
     plt = _matplotlib()
     destination.mkdir(parents=True, exist_ok=True)
     written = []
-    for (dataset, model), runs in sorted(grouped.items()):
+    for (dataset, model, protocol, far_unit), runs in sorted(grouped.items()):
+        plot_destination = destination
+        if sum(key[:2] == (dataset, model) for key in grouped) > 1:
+            plot_destination /= _file_slug(protocol) + "_far_per_" + far_unit
+        plot_destination.mkdir(parents=True, exist_ok=True)
         by_fraction: dict[float, list[float]] = defaultdict(list)
         for summary, _ in runs:
             by_fraction[float(summary["validation_fraction"])].append(summary["gain_gap"])
@@ -302,7 +360,7 @@ def _comparison_plots(run_dirs: Sequence[Path], destination: Path) -> list[Path]
         ax.axhline(0, color="#aaaaaa", linewidth=0.8)
         ax.set(xlabel="Validation fraction", ylabel="Validation gain − test gain", title=f"{dataset} · {model} · seed mean ± sample std")
         ax.grid(alpha=0.25)
-        path = destination / f"gain_gap_by_fraction_{_file_slug(dataset)}_{_file_slug(model)}.png"
+        path = plot_destination / f"gain_gap_by_fraction_{_file_slug(dataset)}_{_file_slug(model)}.png"
         fig.savefig(path, dpi=150)
         plt.close(fig)
         written.append(path)
@@ -322,7 +380,7 @@ def _comparison_plots(run_dirs: Sequence[Path], destination: Path) -> list[Path]
             ax.set_yticks(range(len(selected)), labels=[f"{summary['validation_fraction']:g}" for summary, _ in selected])
             ax.set(xlabel="Epoch", ylabel="Validation fraction", title=f"{dataset} · {model} · seed {seed}")
             fig.colorbar(image, ax=ax, label="Validation gain − test gain")
-            path = destination / f"gain_gap_heatmap_{_file_slug(dataset)}_{_file_slug(model)}_seed_{seed}.png"
+            path = plot_destination / f"gain_gap_heatmap_{_file_slug(dataset)}_{_file_slug(model)}_seed_{seed}.png"
             fig.savefig(path, dpi=150)
             plt.close(fig)
             written.append(path)

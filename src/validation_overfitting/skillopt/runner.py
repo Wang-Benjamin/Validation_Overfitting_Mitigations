@@ -24,6 +24,7 @@ from . import PROTOCOL_VERSION, UPSTREAM_COMMIT
 from .compat import atomic_json, check_dependency, restore_runtime_snapshot, run_lock
 from .config import SkillOptConfig
 from . import reports
+from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
 
 
 def _read(path: Path) -> dict:
@@ -97,6 +98,8 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         "implementation_sha256": implementation.hexdigest(),
         "trainer_sha256": hashlib.sha256((source / "_vendor" / "trainer.py").read_bytes()).hexdigest(),
         "layout_version": 2, "test_evaluation_schedule": "epoch_end",
+        "text_validation_version": TEXT_VALIDATION_VERSION,
+        "proposal_guidance_version": PROPOSAL_GUIDANCE_VERSION,
         "model": model.name, "model_config": model.public_dict(),
         "resolved_api_base": model.resolved_api_base(), "dataset": dataset.name,
         "dataset_config": {"name": dataset.name, **dataset.loader_options()}, "seed": seed,
@@ -143,7 +146,6 @@ class ExperimentObserver:
         self.run_dir, self.adapter, self.backend, self.plot = run_dir, adapter, backend, plot
         self.path = run_dir / "metrics" / "events.jsonl"
         self.events = _load_jsonl(self.path)
-        self.legacy_tests = _read(run_dir / "migrations" / "epoch_end_v2" / "test_sources.json")
         self._operation = None
 
     def close(self):
@@ -181,6 +183,7 @@ class ExperimentObserver:
         return result
 
     def _save_skill(self, version, skill):
+        validate_generated_text(skill, field="$.accepted_skill")
         relative = Path("skills") / "accepted" / f"skill_{version:04d}.md"
         _save_immutable_bytes(self.run_dir / relative, skill.encode("utf-8"))
         return str(relative)
@@ -227,12 +230,22 @@ class ExperimentObserver:
                        if update_type == "fast" else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}" / "selection_eval")
         validation_count = _read(self.run_dir / "manifest.json")["validation_size"] if native_eval.exists() else 0
         same_skill = version == measured["skill_version"]
+        candidate_score = record.get("selection_hard")
+        candidate_hash = record.get("candidate_hash")
         event = {
             "event_id": event_id, "record_type": "update", "epoch": epoch, "step": step,
             "update_type": update_type, "accepted": accepted, "action": record.get("action"),
             "skill_version": version, "skill_path": skill_path,
             "train_accuracy": record.get("rollout_hard"),
             "candidate_validation_accuracy": record.get("selection_hard"),
+            "previous_validation_accuracy": previous["validation_accuracy"],
+            "candidate_validation_delta": candidate_score - previous["validation_accuracy"] if candidate_score is not None else None,
+            "candidate_hash": candidate_hash,
+            "candidate_repeated": any(row.get("candidate_hash") == candidate_hash for row in self.events)
+                if candidate_hash else None,
+            "validation_cache_hit": not native_eval.exists() if candidate_score is not None else None,
+            "generated_edit_count": record.get("n_edits_merged"),
+            "selected_edit_count": record.get("n_edits_ranked"),
             "validation_accuracy": validation_accuracy,
             "validation_delta": validation_accuracy - previous["validation_accuracy"] if accepted else None,
             "previous_test_accuracy": measured["test_accuracy"],
@@ -257,19 +270,22 @@ class ExperimentObserver:
             rows = [row for row in _read_native_history(self.run_dir) if row["epoch"] == epoch]
             n = sum(row.get("rollout_n", 0) for row in rows)
             correct = sum(round(row.get("rollout_hard", 0) * row.get("rollout_n", 0)) for row in rows)
-            source = self.legacy_tests.get(retained["skill_path"], {})
             event = {
                 **retained, "record_type": "epoch", "event_id": event_id,
                 "epoch": epoch, "step": step, "update_type": None, "action": None,
                 "accepted": bool(accepted), "accepted_update_count": accepted,
                 "candidate_validation_accuracy": None,
+                "previous_validation_accuracy": previous["validation_accuracy"],
+                "candidate_validation_delta": None, "candidate_hash": None,
+                "candidate_repeated": None, "validation_cache_hit": None,
+                "generated_edit_count": None, "selected_edit_count": None,
                 "train_accuracy": correct / n if n else None, "training_examples": n,
                 "validation_delta": retained["validation_accuracy"] - previous["validation_accuracy"] if accepted else None,
                 "previous_test_accuracy": previous["test_accuracy"],
                 "test_accuracy": None if accepted else previous["test_accuracy"],
                 "test_delta": None, "test_evaluated": False, "test_reused": not accepted,
                 "measurement_complete": not accepted,
-                "test_source_event_id": source.get("event_id", event_id) if accepted
+                "test_source_event_id": event_id if accepted
                     else previous.get("test_source_event_id", previous["event_id"]),
             }
             self.events.append(event)
@@ -277,12 +293,9 @@ class ExperimentObserver:
             if not accepted:
                 print(f"[test epoch {epoch}] no accepted changes; reusing accuracy={event['test_accuracy']:.4f}", flush=True)
                 return
-        skill = (self.run_dir / event["skill_path"]).read_text(encoding="utf-8")
-        source = self.legacy_tests.get(event["skill_path"], {})
-        result = source.get("test_accuracy")
-        if result is None:
-            print(f"[test epoch {epoch}] evaluating retained best skill v{event['skill_version']} on full test split", flush=True)
-            result = self._test(event["test_source_event_id"], skill)
+        skill = (self.run_dir / event["skill_path"]).read_bytes().decode("utf-8")
+        print(f"[test epoch {epoch}] evaluating retained best skill v{event['skill_version']} on full test split", flush=True)
+        result = self._test(event["test_source_event_id"], skill)
         event.update(test_accuracy=result, test_delta=result - event["previous_test_accuracy"],
                      test_evaluated=True, measurement_complete=True)
         self._flush()
@@ -371,6 +384,8 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
         if existing and epochs is not None and epochs != initial:
             raise ValueError("Cannot change initial epochs of an existing run; use skillopt extend")
         settings = _settings(config, model, dataset, seed, fraction, initial)
+        from .migration import check_run_settings
+        check_run_settings(run_dir, settings)
         with run_lock(run_dir):
             from .migration import prepare_run
             prepare_run(run_dir, settings)

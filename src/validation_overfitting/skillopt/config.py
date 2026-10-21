@@ -81,7 +81,7 @@ class SkillOptConfig:
     slow_update_samples: int = 20
     use_slow_update: bool = True
     use_meta_skill: bool = True
-    output_dir: str = "results_v6"
+    output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
     optimizer_temperature: float | None = None

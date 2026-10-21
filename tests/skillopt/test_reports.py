@@ -174,3 +174,45 @@ def test_legacy_and_epoch_far_are_aggregated_separately(tmp_path):
     assert len(reports) == 2
     assert all(len(report["fractions"]["0.25"]["runs"]) == 1 for report in reports)
     assert {path.parent.name for path in paths} == {"far_per_update", "far_per_epoch"}
+
+
+def test_proposal_statistics_exclude_skips_and_keep_fast_slow_separate(tmp_path):
+    accepted = dict(update("accept", test=None, test_delta=None), update_type="fast", action="accept_new_best",
+                    previous_validation_accuracy=0.2, candidate_validation_delta=0.2, candidate_hash="a")
+    tied = dict(update("tie", accepted=False), update_type="fast", action="reject",
+                candidate_validation_delta=0, validation_cache_hit=True, candidate_hash="a", candidate_repeated=True)
+    worse = dict(update("worse", accepted=False), update_type="fast", action="reject", candidate_validation_delta=-0.1)
+    skip = dict(update("skip", accepted=False), update_type="fast", action="skip_no_patches", candidate_validation_accuracy=None)
+    slow = dict(update("slow", accepted=False), update_type="slow", action="reject", candidate_validation_delta=-0.2)
+    run = make_run(tmp_path, epoch_end=True, events=[accepted, tied, worse, skip, slow])
+    summary = run_summary(run)
+    stats = summary["proposal_outcomes"]
+    assert stats["all"]["accepted"] == 1 and stats["all"]["rejected"] == 3
+    assert stats["all"]["tied"] == 1 and stats["all"]["worse"] == 2
+    assert stats["all"]["skipped"] == 1
+    assert stats["all"]["acceptance_rate"] == summary["acceptance_rate"] == 0.25
+    assert stats["fast"]["acceptance_rate"] == pytest.approx(1 / 3)
+    assert stats["slow"]["acceptance_rate"] == 0
+    assert stats["all"]["cached_candidates"] == stats["all"]["repeated_candidates"] == 1
+    write_metrics(run)
+    with (run / "metrics" / "steps.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows[2]["candidate_validation_delta"] == "-0.1"
+    assert rows[3]["action"] == "skip_no_patches"
+
+
+def test_same_far_unit_different_protocols_never_pool_or_share_comparison_plots(tmp_path):
+    for seed, protocol in enumerate(["harp_skillopt_v2_epoch_end", "harp_skillopt_v3_text_integrity"]):
+        run = make_run(tmp_path, seed=seed, epoch_end=True, events=[dict(
+            record_type="epoch", event_id="epoch-1", epoch=1, measurement_complete=True,
+            accepted=True, validation_accuracy=0.4, test_accuracy=0.3, validation_delta=0.2, test_delta=0)])
+        settings = json.loads((run / "config.json").read_text())
+        (run / "config.json").write_text(json.dumps({**settings, "protocol": protocol}))
+    paths = aggregate_directory(tmp_path)
+    aggregate = [json.loads(path.read_text()) for path in paths if path.name == "aggregate.json"]
+    assert len(aggregate) == 2
+    assert {row["protocol"] for row in aggregate} == {"harp_skillopt_v2_epoch_end", "harp_skillopt_v3_text_integrity"}
+    assert all(len(row["fractions"]["0.25"]["runs"]) == 1 for row in aggregate)
+    plots = plot_directory(tmp_path)
+    comparisons = [path for path in plots if path.name.startswith("gain_gap_by_fraction")]
+    assert len(comparisons) == 2 and comparisons[0].parent != comparisons[1].parent

@@ -13,6 +13,7 @@ from typing import Any
 
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ContextBudgetError, shorten_middle
+from .text_integrity import validate_generated_text
 
 
 def _messages(pairs: list[dict], *, prev_skill: str, curr_skill: str,
@@ -58,6 +59,8 @@ def fit_longitudinal_pairs(adapter: Any, pairs: list[dict], *, prev_skill: str, 
     """Keep every comparison task and fit only its optional evidence to context."""
     if stage not in {"slow_update", "meta_skill"}:
         raise ValueError(f"Unknown longitudinal optimizer stage {stage!r}")
+    validate_generated_text({"previous_skill": prev_skill, "current_skill": curr_skill,
+                             "previous_memory": previous_memory}, field="$.longitudinal")
     backend = getattr(adapter, "backend", None)
     if backend is None:
         return pairs

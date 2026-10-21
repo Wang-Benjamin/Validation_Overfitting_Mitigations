@@ -9,7 +9,7 @@ The current dataset is **HARP**. Two experiment engines are available:
 
 | Engine | Optimization process | Default output |
 | --- | --- | --- |
-| `skillopt` | Microsoft's SkillOpt rollout → reflect → aggregate → rank → edit → validate loop, with slow updates and optimizer meta memory. | `results_v6/` |
+| `skillopt` | Microsoft's SkillOpt rollout → reflect → aggregate → rank → edit → validate loop, with slow updates and optimizer meta memory. | `results_v7/` |
 | Original framework | DSPy solver, training-error tagging, and targeted skill-section proposals (`proposer_protocol: v3`). | `results_v5/` |
 
 The integration uses the [SkillOpt paper](https://arxiv.org/abs/2605.23904) and
@@ -171,7 +171,7 @@ validation, and changed epochs requiring test passes.
 | `slow_update_samples` | 20 | Training evidence for epoch-boundary slow updates. |
 | `use_slow_update`, `use_meta_skill` | `true`, `true` | Slow skill consolidation and optimizer meta memory. |
 | `workers`, `analyst_workers` | 16, 16 | Target and optimizer request concurrency. |
-| `output_dir` | `results_v6` | Independent result version. |
+| `output_dir` | `results_v7` | Independent result version. |
 
 CLI overrides use hyphenated forms, including `--train-examples`, `--batch-size`,
 `--accumulation`, `--minibatch-size`, `--merge-batch-size`, `--workers`,
@@ -184,8 +184,10 @@ optimizer, `max_tokens` for solver output, and `optimizer_max_tokens`.
 
 Experiment-affecting settings must match when resuming. Use a new output root
 for a changed experiment; use `extend` to increase only the epoch target.
-Existing runs using per-update test evaluation are automatically migrated on
-resume to the epoch-end schedule described below, preserving training progress.
+Corrected runs use protocol `harp_skillopt_v3_text_integrity`. Historical v1/v2
+runs cannot be upgraded in place: start from an empty skill in `results_v7` or
+another fresh output root. Existing skills, memory, response caches, and metrics
+are not imported. Matching seeds reproduce split membership and epoch samples.
 `--no-plots` suppresses live figure updates without suppressing metrics.
 
 ## HARP protocol and metrics
@@ -243,14 +245,14 @@ scoring and skill-aware appendix extensions are disabled.
 - **Gain gap:** validation gain from baseline minus test gain from baseline.
   FAR and gain scatter count one retained skill per changed epoch, even when
   several fast or slow updates were accepted. Individual update FAR is no
-  longer measured; legacy reports retain that definition until migrated.
+  longer measured; historical reports retain their original measurement unit.
 
 ## Results, recovery, and plotting
 
 SkillOpt runs use:
 
 ```text
-results_v6/harp/skillopt/<model>/val_<fraction_in_basis_points>/seed_<seed>/
+results_v7/harp/skillopt/<model>/val_<fraction_in_basis_points>/seed_<seed>/
 ```
 
 Fractions are padded to five digits: 25% validation is `val_02500`, and 100%
@@ -271,7 +273,7 @@ is `val_10000`.
 | `metrics/steps.csv`, `metrics/epochs.csv` | Per-update training/validation records; baseline and epoch-end training/validation/test metrics, reuse flags, and FAR. |
 | `metrics/run_summary.json` | Gains, FAR counts, progress, and pending measurements. |
 | `plots/` | Accuracy by epoch and update, `far_vs_epoch.png`, epoch-gain scatter. |
-| `migrations/epoch_end_v2/` | Original settings and per-update events when upgrading an existing run. |
+| `native/steps/*/patches/invalid/` | Invalid cached patches preserved before regeneration. |
 
 Checkpoints preserve incumbent/best skills, zero-valued scores, rejected-edit
 feedback, scheduler state, validation cache, and slow/meta progress. Completed
@@ -284,28 +286,81 @@ retries the operation with a fresh deterministic seed rather than replaying its
 failed response. Infrastructure and grading failures also preserve saved state
 for diagnosis.
 
-To apply this schedule to a running job, stop that process, update the checkout,
-and use the same `skillopt resume` command and configuration. A process already
-running continues to use its loaded code until restarted. Migration archives
-the original configuration and event stream, retains all native checkpoints,
-and reuses completed test scores for retained skills. An unfinished legacy test
-is resumed only if that skill is still retained at epoch end; its existing
-`test/<update_event_id>/` directory and response cache are reused. Migration
-recomputes historical FAR per epoch. Offline aggregation keeps unmigrated
-per-update FAR and per-epoch FAR in separate groups if both are present.
+Corrected runs start fresh. Stop an affected process with Ctrl+C, update the
+checkout, and launch a new experiment; do not resume corrupted v1/v2 checkpoints:
+
+```bash
+validation-overfitting skillopt run \
+  --config configs/skillopt.yaml \
+  --model qwen --dataset harp --seed 0 \
+  --validation-fraction 0.25 --epochs 10 --output-dir results_v7
+```
+
+Use the same `skillopt resume` and `skillopt extend --additional-epochs N`
+commands above for matching v3 runs. Initial and additional epoch counts remain
+configurable. Keep historical `results_v6` outputs for comparison. The smoke
+configuration writes to `runs_skillopt_smoke_v7`; even a smoke run evaluates the
+real validation and test splits and requires a running endpoint.
+
+### Text integrity and proposal quality
+
+The earlier integration accepted syntactically valid JSON whose decoded text
+contained backspaces in place of the LaTeX command `\boxed`. In JSON, write
+`"\\boxed{A}"` to preserve the intended `\boxed{A}`. All optimizer stages now
+receive a serialized escaping example and evidence-based HARP proposal guidance.
+These instructions are included in token budgets, request cache keys, and actual
+requests exactly once. The solver's baseline prompt and grading remain unchanged.
+
+Decoded optimizer keys and values, cached patches, skill snapshots, and optimizer
+memory are checked for control characters. LF and CRLF line endings are allowed;
+tabs, bare CR, backspaces, form feeds, DEL, and other Unicode controls are rejected.
+Corrupted outputs are archived and retried using the existing retry budget;
+exhaustion stops with a checkpoint and diagnostics. Text is never guessed or
+silently repaired. Valid newlines are inherently ambiguous: a malformed LaTeX
+command that decodes into a legal newline cannot always be detected.
+
+Proposals should name a training-observed error or success, applicability
+conditions, a reusable mathematical procedure, and the missing existing rule.
+The prompts discourage generic checklists, unsupported theorem applications,
+problem-specific answers, and repeated formatting reminders. Empty patches are
+valid when no supported improvement exists. These are prompt improvements, not
+a semantic rejection filter or a guarantee of higher accuracy or acceptance.
+
+Inspect a skill file or a complete run without model calls or modifications:
+
+```bash
+validation-overfitting skillopt audit --path /path/to/skill_0001.md
+validation-overfitting skillopt audit --path results_v6/harp/skillopt/qwen/val_02500/seed_0
+```
+
+The JSON report includes escaped locations, code points, protocol, and available
+proposal statistics. Exit codes are 0 for no corruption found, 2 for corruption
+findings, and 1 for inspection failure. Archived invalid attempts are reported
+separately from active contamination. Raw target answers are preserved and
+excluded from optimizer-text checks. Per-question predictions are required to
+measure how much historical accuracy loss came from formatting.
+
+`steps.csv` adds native actions, pre-candidate validation scores, candidate deltas,
+hashes, cache/repetition flags, and available merged/selected edit counts. Run
+summaries separate accepted, tied, worse, and skipped updates by fast/slow type.
+Acceptance rate is `accepted / (accepted + rejected)`; skipped updates are
+excluded. Cached/repeated candidates are counted as update opportunities and
+also identified separately. Unknown historical fields remain unavailable. Step
+plots show candidate and retained validation scores together.
 
 Regenerate metrics and plots without model calls:
 
 ```bash
-validation-overfitting skillopt plot --runs-dir results_v6
-validation-overfitting skillopt aggregate --runs-dir results_v6
+validation-overfitting skillopt plot --runs-dir results_v7
+validation-overfitting skillopt aggregate --runs-dir results_v7
 ```
 
-Comparison plots go under `results_v6/summary/comparison_plots/`. Aggregates go
-under `results_v6/summary/harp/skillopt/<model>/`: `aggregate.json` and
+Comparison plots go under `results_v7/summary/comparison_plots/`. Aggregates go
+under `results_v7/summary/harp/skillopt/<model>/`: `aggregate.json` and
 `summary.csv` report seed means, sample standard deviations, and pooled FAR per
 validation fraction. Partial runs remain visible with completed/target epochs;
-compare runs with matched training budgets. Baseline-only and zero-acceptance
+compare runs with matched training budgets. Mixed protocols and FAR units are
+written to separate aggregate and comparison-plot groups. Baseline-only and zero-acceptance
 runs can also be plotted. Keep checkpoints and raw artifacts when backing up a
 resumable run.
 
@@ -333,7 +388,7 @@ target finishes. Do not interchange the two extension options.
 Historical `results_v4/` used a shared full-validation baseline; `results_v3/`
 used `error_grounded_v1`. Older MATH, BigCodeBench, and MMLU-Pro pilots are
 historical artifacts; current configuration accepts HARP only. Their protocols
-and baselines should not be pooled with `results_v5` or `results_v6`.
+and baselines should not be pooled with `results_v5`, `results_v6`, or `results_v7`.
 
 ## Verification and reproducibility
 
@@ -350,5 +405,6 @@ and [`scripts/analysis/harp_crosscheck.py`](scripts/analysis/harp_crosscheck.py)
 Dataset pins, configuration, skills, predictions, and upstream provenance are
 saved with each run. Reproducibility also depends on the served checkpoint,
 chat template, tokenizer, and inference engine; a stable model alias alone does
-not pin remote behavior. New SkillOpt raw results and local logs are ignored by
+not pin remote behavior. V7 combines text-integrity and guidance changes, so
+comparisons with v6 measure their combined effect. New SkillOpt raw results and local logs are ignored by
 git. Back them up separately, and avoid switching code branches while training.

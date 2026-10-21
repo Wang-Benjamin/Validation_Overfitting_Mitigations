@@ -29,7 +29,7 @@ def test_defaults_and_existing_model_compatibility():
     assert result.min_learning_rate == 2
     assert result.use_slow_update and result.use_meta_skill
     assert result.validation_fractions == (0.25, 0.5, 0.75, 1.0)
-    assert result.output_dir == "results_v6"
+    assert result.output_dir == "results_v7"
     converted = replace(result, models=(ModelConfig("old", "openai/base"),))
     assert isinstance(converted.models[0], SkillOptModelConfig)
     assert converted.models[0].model == "openai/base"

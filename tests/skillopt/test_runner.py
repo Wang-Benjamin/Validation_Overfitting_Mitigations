@@ -420,96 +420,36 @@ def test_mid_epoch_resume_defers_test_until_all_steps_finish(world, tmp_path):
     assert "FAST_STEP_0002" in tests[-1]["skill"]
 
 
-def _downgrade_measurements(config, *, pending=False):
-    """Represent a real v1 observer's completed or interrupted measurements."""
-    run_dir = _run_dir(config)
-    path = run_dir / "config.json"
-    settings = _json(path)
-    settings.update(protocol="harp_skillopt_v1", layout_version=1, implementation_sha256="previous implementation")
-    settings.pop("test_evaluation_schedule")
-    path.write_text(json.dumps(settings))
-    path = run_dir / "metrics" / "events.jsonl"
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    for row in rows:
-        if row["record_type"] == "update":
-            row.update(test_accuracy=None if pending else 0,
-                       test_delta=None if pending or not row["accepted"] else 0)
-        elif row["record_type"] == "epoch":
-            row.update(accepted=False, test_delta=None, validation_delta=None)
-    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    return settings, path.read_bytes()
-
-
-def test_v1_completed_run_migrates_without_repeating_tests(world, tmp_path):
-    config = replace(_config(tmp_path, epochs=2), batch_size=2)
-    _execute(config)
-    before = len(world.rollout_calls)
-    old_settings, old_events = _downgrade_measurements(config)
-    summary = _execute(config, action="resume")
-    assert len(world.rollout_calls) == before
-    assert summary["completed_epochs"] == summary["far_denominator"] == 2
-    assert summary["accepted_updates"] == 5
-    archive = _run_dir(config) / "migrations" / "epoch_end_v2"
-    assert _json(archive / "previous_config.json") == old_settings
-    assert (archive / "previous_events.jsonl").read_bytes() == old_events
-    events = (_run_dir(config) / "metrics" / "events.jsonl").read_bytes()
-    _execute(config, action="resume")
-    assert (_run_dir(config) / "metrics" / "events.jsonl").read_bytes() == events
-    assert len(world.rollout_calls) == before
-
-
-@pytest.mark.parametrize("pending", [False, True])
-@pytest.mark.parametrize("retained", [False, True])
-def test_v1_mid_epoch_test_is_reused_or_finished_only_at_epoch_end(world, tmp_path, pending, retained):
-    config = replace(_config(tmp_path, epochs=1), batch_size=2)
-    world.fail_reflect_step = 2
-    with pytest.raises(InjectedInterruption):
-        _execute(config)
-    _downgrade_measurements(config, pending=pending)
-    if retained:
-        world.empty_reflect_steps.add(2)
-    boundary = len(world.rollout_calls)
-    summary = _execute(config, action="resume")
-    new_calls = world.rollout_calls[boundary:]
-    test_calls = [call for call in new_calls if call["split"] == "test"]
-    assert len(test_calls) == (int(pending) if retained else 1)
-    assert new_calls[0]["split"] == "train"
-    if test_calls:
-        # A superseded skill's test is never resumed; a retained skill reuses
-        # its original operation identity and existing request cache.
-        assert Path(test_calls[0]["path"]).name == ("step_0001" if retained else "epoch_0001")
-    assert summary["status"] == "complete"
-    assert summary["far_denominator"] == 1
-
-
-def test_v1_migration_rejects_changed_training_settings(world, tmp_path):
+@pytest.mark.parametrize("protocol", ["harp_skillopt_v1", "harp_skillopt_v2_epoch_end"])
+@pytest.mark.parametrize("action", ["run", "resume", "extend"])
+def test_legacy_runs_are_refused_before_calls_or_artifact_changes(world, tmp_path, protocol, action):
     config = _config(tmp_path, epochs=1)
     _execute(config)
-    _downgrade_measurements(config)
-    with pytest.raises(ValueError, match="configuration differs"):
-        _execute(replace(config, workers=2), action="resume")
-    assert not (_run_dir(config) / "migrations" / "epoch_end_v2").exists()
+    root = _run_dir(config)
+    path = root / "config.json"
+    settings = _json(path)
+    settings["protocol"] = protocol
+    path.write_text(json.dumps(settings))
+    (root / ".run.lock").unlink()
+    before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    calls = len(world.rollout_calls)
+    kwargs = {"additional_epochs": 1} if action == "extend" else {}
+    with pytest.raises(ValueError, match="fresh run in results_v7"):
+        _execute(config, action=action, **kwargs)
+    assert len(world.rollout_calls) == calls
+    assert {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
 
 
-@pytest.mark.parametrize("stop_at", ["config.json", "complete.json"])
-def test_interrupted_migration_restarts_from_immutable_original_events(world, tmp_path, monkeypatch, stop_at):
-    from validation_overfitting.skillopt import migration
-    config = _config(tmp_path, epochs=2)
+def test_fresh_v7_protocol_keeps_split_and_sample_membership(world, tmp_path):
+    config = _config(tmp_path / "a", epochs=1)
     _execute(config)
-    _, original_events = _downgrade_measurements(config)
-    original_write = migration.atomic_json
-
-    def interrupt(path, data):
-        if path.name == stop_at:
-            raise InjectedInterruption("migration interrupted")
-        return original_write(path, data)
-
-    monkeypatch.setattr(migration, "atomic_json", interrupt)
-    with pytest.raises(InjectedInterruption):
-        _execute(config, action="resume")
-    monkeypatch.setattr(migration, "atomic_json", original_write)
-    boundary = len(world.rollout_calls)
-    summary = _execute(config, action="resume")
-    assert summary["completed_epochs"] == summary["far_denominator"] == 2
-    assert len(world.rollout_calls) == boundary
-    assert (_run_dir(config) / "migrations" / "epoch_end_v2" / "previous_events.jsonl").read_bytes() == original_events
+    other = replace(config, output_dir=str(tmp_path / "b"))
+    _execute(other)
+    assert _json(_run_dir(config) / "manifest.json") == _json(_run_dir(other) / "manifest.json")
+    first = _json(_run_dir(config) / "native" / "steps" / "step_0001" / "rollout" / "rollouts.json")
+    second = _json(_run_dir(other) / "native" / "steps" / "step_0001" / "rollout" / "rollouts.json")
+    assert [row["example_id"] for row in first] == [row["example_id"] for row in second]
+    settings = _json(_run_dir(config) / "config.json")
+    assert settings["protocol"] == "harp_skillopt_v3_text_integrity"
+    assert settings["text_validation_version"] == "strict_json_text_v1"
+    assert settings["proposal_guidance_version"] == "harp_evidence_v2"

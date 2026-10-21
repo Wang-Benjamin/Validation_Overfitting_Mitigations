@@ -153,3 +153,33 @@ def test_missing_dependency_has_install_guidance(monkeypatch):
     monkeypatch.setattr(importlib.metadata, "distribution", missing)
     with pytest.raises(RuntimeError, match="pip install"):
         check_dependency()
+
+
+@pytest.mark.parametrize("bad_text", ["bad\boxed{A}", "bad\right", "bad\theta"])
+def test_bad_retained_skills_cannot_be_committed(tmp_path, bad_text):
+    from validation_overfitting.skillopt.context import OptimizerResponseError
+    native = tmp_path / "native"
+    state = native_run(native)
+    atomic_text(state["current_skill_path"], bad_text)
+    with pytest.raises(OptimizerResponseError, match="Corrupted generated text"):
+        save_runtime_snapshot(str(native), state)
+    assert not (native / "checkpoints" / "latest.json").exists()
+
+
+def test_corrupted_meta_snapshot_is_refused_before_restore_writes(tmp_path):
+    from validation_overfitting.skillopt.context import OptimizerResponseError
+    import hashlib
+    native = tmp_path / "native"
+    state = native_run(native)
+    save_runtime_snapshot(str(native), state)
+    pointer = native / "checkpoints" / "latest.json"
+    ref = json.loads(pointer.read_text())
+    generation = native / ref["path"]
+    snapshot = json.loads(generation.read_text())
+    snapshot["boundary_records"] = {"meta_skill/epoch_02/meta_skill_result.json": {"meta_skill_content": "bad\b"}}
+    atomic_json(generation, snapshot)
+    atomic_json(pointer, {**ref, "sha256": hashlib.sha256(generation.read_bytes()).hexdigest()})
+    before = {str(p): p.read_bytes() for p in native.rglob("*") if p.is_file()}
+    with pytest.raises(OptimizerResponseError):
+        restore_runtime_snapshot(native)
+    assert {str(p): p.read_bytes() for p in native.rglob("*") if p.is_file()} == before

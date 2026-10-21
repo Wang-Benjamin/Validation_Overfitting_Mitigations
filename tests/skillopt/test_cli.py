@@ -75,5 +75,5 @@ def test_optional_library_is_not_required_for_help():
     with patch.dict(sys.modules, {"skillopt": None}):
         parser = build_parser()
         args = parser.parse_args(["skillopt", "plot"])
-        assert args.runs_dir == "results_v6"
+        assert args.runs_dir == "results_v7"
         assert parser.parse_args(["run", "--config", "c.yaml"]).command == "run"

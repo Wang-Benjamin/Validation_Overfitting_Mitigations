@@ -62,6 +62,13 @@ def _report_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _audit_command(args: argparse.Namespace) -> int:
+    from .audit import audit_path
+    result = audit_path(args.path)
+    print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=True))
+    return result["exit_code"]
+
+
 def _add_filters(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", action="append", help="Configured model name; repeatable")
     parser.add_argument("--dataset", action="append", help="Configured dataset name; repeatable")
@@ -88,6 +95,9 @@ def _add_overrides(parser: argparse.ArgumentParser) -> None:
 def add_skillopt_parser(commands: Any) -> None:
     parser = commands.add_parser("skillopt", help="Train, resume, extend, and report SkillOpt HARP experiments")
     subcommands = parser.add_subparsers(dest="skillopt_command", required=True)
+    audit = subcommands.add_parser("audit", help="Inspect a skill or run for corrupted generated text, without model calls")
+    audit.add_argument("--path", required=True, help="Markdown skill file or SkillOpt run directory")
+    audit.set_defaults(func=_audit_command)
     for name, help_text in (
         ("run", "Start or resume matching experiments; --epochs sets new runs only"),
         ("resume", "Resume existing runs to their saved epoch targets"),
@@ -109,5 +119,5 @@ def add_skillopt_parser(commands: Any) -> None:
         command.set_defaults(func=_configured_command)
     for name, help_text in (("plot", "Regenerate metrics plots"), ("aggregate", "Aggregate saved metrics across seeds")):
         command = subcommands.add_parser(name, help=help_text)
-        command.add_argument("--runs-dir", default="results_v6", help="SkillOpt output root (default: results_v6)")
+        command.add_argument("--runs-dir", default="results_v7", help="SkillOpt output root (default: results_v7)")
         command.set_defaults(func=_report_command)

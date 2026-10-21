@@ -107,3 +107,54 @@ def test_invalid_optimizer_json_raises_instead_of_silent_empty_patch(bundle, tmp
     with pytest.raises(OptimizerResponseError, match="Invalid analyst JSON"):
         adapter.reflect(rows, "", str(tmp_path))
     assert (tmp_path / "reflection_view" / "error.json").exists()
+
+
+def test_bad_skill_never_reaches_solver_but_raw_answers_are_graded_unchanged(bundle, tmp_path, monkeypatch):
+    import skillopt.model
+    calls = []
+    raw = "raw\banswer"
+    def target(**kwargs):
+        calls.append(kwargs)
+        return raw, {}
+    def grade(examples, predictions):
+        assert predictions == [raw]
+        return [GradeResult(False)]
+    monkeypatch.setattr(skillopt.model, "chat_target", target)
+    monkeypatch.setattr(adapter_module, "grade_many", grade)
+    adapter = HarpAdapter(bundle, bundle.validation, {})
+    environment = adapter.build_train_env(1, 0)
+    with pytest.raises(OptimizerResponseError, match="U\\+0008"):
+        adapter.rollout(environment, "Use \boxed{A}", str(tmp_path / "invalid"))
+    assert not calls and not (tmp_path / "invalid").exists()
+    result = adapter.rollout(environment, r"Use \boxed{A}", str(tmp_path / "valid"))
+    assert result[0]["predicted_answer"] == raw and result[0]["hard"] == 0
+
+
+def test_poisoned_patch_cache_is_archived_and_regenerated(bundle, tmp_path, monkeypatch):
+    import skillopt.gradient.reflect as shared
+    calls = []
+    good = {"patch": {"edits": [{"op": "append", "content": r"Use \boxed{A}."}]}}
+    def optimizer(**kwargs):
+        calls.append(kwargs)
+        return json.dumps(good), {}
+    monkeypatch.setattr(shared, "chat_optimizer", optimizer)
+    adapter = HarpAdapter(bundle, bundle.validation, {})
+    adapter.setup({})
+    rows = [{"id": "one", "split": "train", "hard": 0, "soft": 0.0,
+             "task_description": "problem", "predicted_answer": "wrong"}]
+    adapter.reflect(rows, "", str(tmp_path))
+    path = next((tmp_path / "patches").glob("*.json"))
+    cached = json.loads(path.read_text())
+    cached["result"]["patch"]["edits"][0]["content"] = "Use \boxed{A}"
+    path.write_text(json.dumps(cached))
+    result = adapter.reflect(rows, "", str(tmp_path))
+    assert len(calls) == 2
+    assert result[0]["patch"]["edits"][0]["content"] == r"Use \boxed{A}."
+    assert len(list((tmp_path / "patches" / "invalid").glob("*.json"))) == 1
+
+
+def test_corrupted_meta_memory_fails_before_reflection(bundle, tmp_path):
+    adapter = HarpAdapter(bundle, bundle.validation, {})
+    rows = [{"id": "one", "split": "train", "hard": 0}]
+    with pytest.raises(OptimizerResponseError, match="meta_memory"):
+        adapter.reflect(rows, "", str(tmp_path), meta_skill_context="bad\b")

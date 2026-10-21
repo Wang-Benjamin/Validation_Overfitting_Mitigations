@@ -30,6 +30,11 @@ The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and
 explicit errors for unusable optimizer responses. Transport caching and
 experiment reporting are project-owned modules outside the vendored trainer.
+The v3 integration also validates decoded optimizer text, cached patches, skill
+snapshots, and meta memory for control characters. Transport-level, versioned
+HARP guidance is included in token budgets and requests; strict JSON extraction
+rejects ambiguous repairs. These changes do not modify the pinned trainer or
+its patch, and v1/v2 checkpoints cannot be upgraded into corrected runs.
 
 To update upstream, review the paper/code protocol, change the dependency pin,
 regenerate this diff from the pristine upstream trainer, and rerun the

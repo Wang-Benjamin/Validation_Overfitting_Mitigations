@@ -1,4 +1,4 @@
-# SkillOpt HARP experiment; keep historical framework outputs in results_v5.
+# Corrected SkillOpt HARP experiment; keep historical outputs in results_v5/v6.
 # Endpoint variables override api_base. Llama and DeepSeek require explicit
 # endpoints; these base checkpoints are not hosted by the OpenAI API.
 models:
@@ -57,4 +57,4 @@ lr_scheduler: cosine
 slow_update_samples: 20
 use_slow_update: true
 use_meta_skill: true
-output_dir: results_v6
+output_dir: results_v7

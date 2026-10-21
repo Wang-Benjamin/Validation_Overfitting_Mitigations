@@ -19,7 +19,8 @@ from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModel
 
 
 @pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
-def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model):
+@pytest.mark.parametrize("inject_corruption", [False, True])
+def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model, inject_corruption):
     secret = "fixture-secret-must-never-enter-artifacts"
     monkeypatch.setenv("OPENAI_API_KEY", secret)
     def examples(split):
@@ -34,6 +35,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     bundle = DatasetBundle("harp", examples("train"), examples("validation"), examples("test"), "fixture", 0)
     monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
     requests = []
+    poisoned_prompts = set()
 
     class Counter:
         source = "fake_endpoint"
@@ -53,13 +55,19 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
             if '"ready": true' in user:
                 content = '{"ready": true}'
             else:
-                edit = {"op": "append", "content": "CHECK: verify arithmetic before boxing the answer."}
+                edit = {"op": "append", "content": r"CHECK: verify arithmetic before \boxed{A}."}
+                edits = [edit, *[{"op": "append", "content": f"CHECK: alternative check {index}."}
+                                  for index in range(4)]]
                 content = json.dumps({
-                    "patch": {"reasoning": "Use a reusable check.", "edits": [edit]},
-                    "edits": [edit], "selected_indices": [0],
+                    "patch": {"reasoning": "Use a reusable check.", "edits": edits},
+                    "edits": edits, "selected_indices": [0],
                     "slow_update_content": "CHECK: preserve successful arithmetic checks.",
                     "meta_skill_content": "Preserve checks that improved training trajectories.",
                 })
+                fingerprint = json.dumps(request["messages"])
+                if inject_corruption and fingerprint not in poisoned_prompts:
+                    poisoned_prompts.add(fingerprint)
+                    content = content.replace(r"\\boxed", r"\boxed")
         elif user == "Reply with ready.":
             content = "ready"
         else:
@@ -79,7 +87,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     config = SkillOptConfig(
         models=(SkillOptModelConfig("fixture", "openai/" + served_model, api_base="http://fake/v1"),),
         datasets=(DatasetConfig("harp"),), seeds=(0,), validation_fractions=(1.0,),
-        epochs=2, train_examples=4, batch_size=2, workers=2, analyst_workers=2,
+        epochs=2, train_examples=4, batch_size=2, minibatch_size=1, workers=2, analyst_workers=2,
         slow_update_samples=2, output_dir=str(tmp_path),
     )
     summary = runner.execute(config, plot=False)[0]
@@ -107,4 +115,10 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     extended = runner.execute(config, action="extend", additional_epochs=1, plot=False)[0]
     assert extended["completed_epochs"] == extended["target_epochs"] == 3
     assert len(test_requests()) == 2 * len(bundle.test)  # Epochs two and three reuse test accuracy.
+    if inject_corruption:
+        invalid = [json.loads(path.read_text()) for path in tmp_path.glob("**/calls/invalid/**/*.json")]
+        assert {row["stage"] for row in invalid} >= {"analyst", "merge", "ranking", "slow_update", "meta_skill"}
+        assert all("U+0008" in row["validation_error"] for row in invalid)
+        from validation_overfitting.skillopt.text_integrity import text_issues
+        assert all(not list(text_issues(path.read_bytes().decode())) for path in tmp_path.glob("**/skills/**/*.md"))
     assert all(secret not in path.read_text() for path in tmp_path.rglob("*.json"))

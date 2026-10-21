@@ -29,7 +29,7 @@ def backend(tmp_path, *, content='{"patch": {"edits": []}}', finish_reason="stop
     module = SimpleNamespace(_get_client=lambda role: SimpleNamespace(chat=SimpleNamespace(
         completions=SimpleNamespace(create=create))), tracker=tracker)
     value = CachedBackend({"model": "openai/Qwen/Qwen3-4B", "api_base": "http://fixture/v1",
-        "context_window": 1000, "max_tokens": 100, "optimizer_max_tokens": 200, **config},
+        "context_window": 5000, "max_tokens": 100, "optimizer_max_tokens": 200, **config},
         tmp_path, seed=7, module=module, token_counter=Counter())
     return value, calls
 
@@ -262,3 +262,58 @@ def test_session_routes_dispatcher_and_restores_globals(tmp_path, monkeypatch):
     assert dispatcher.get_target_backend() == previous[1]
     assert dispatcher.get_optimizer_backend() == previous[2]
     assert dict(os.environ) == env_before
+
+
+@pytest.mark.parametrize("stage,payload", [
+    ("analyst", {"patch": {"edits": [{"op": "append", "content": "\boxed{A}"}]}}),
+    ("analyst", {"patch": {"reasoning": "bad\t", "edits": []}}),
+    ("merge", {"edits": [{"op": "replace", "target": "bad\r", "content": "good"}]}),
+    ("ranking", {"selected_indices": [0], "reasoning": "bad\f"}),
+    ("slow_update", {"slow_update_content": "bad\x7f"}),
+    ("meta_skill", {"meta_skill_content": "bad\b"}),
+])
+def test_corruption_in_all_optimizer_stages_is_never_cached(tmp_path, stage, payload):
+    value, calls = backend(tmp_path, content=json.dumps(payload), api_retries=0)
+    with pytest.raises(OptimizerResponseError, match="U\\+"):
+        value.chat_messages([{"role": "user", "content": "Evidence"}], 200, 1, stage, role="optimizer")
+    assert len(calls) == 1
+    assert not list((tmp_path / "calls").glob("??/*.json"))
+    assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1
+
+
+def test_underescaped_latex_poisoned_cache_is_retried_and_correct_latex_survives(tmp_path):
+    good = {"patch": {"edits": [{"op": "append", "content": r"Use \boxed{\frac{1}{2}}."}]}}
+    value, calls = backend(tmp_path, content=json.dumps(good))
+    call(value)
+    path = next((tmp_path / "calls").glob("??/*.json"))
+    record = json.loads(path.read_text())
+    record["response"]["choices"][0]["message"]["content"] = r'{"patch":{"edits":[{"op":"append","content":"Use \boxed{A}."}]}}'
+    path.write_text(json.dumps(record))
+    result = call(value)
+    assert len(calls) == 2
+    assert json.loads(result[0]) == good
+    assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1
+
+
+def test_prepared_messages_are_budgeted_and_sent_once_and_target_is_untouched(tmp_path):
+    from validation_overfitting.skillopt.text_integrity import prepare_optimizer_messages, OPTIMIZER_INSTRUCTIONS
+    value, calls = backend(tmp_path)
+    messages = [{"role": "user", "content": "abc"}]
+    expected = prepare_optimizer_messages(messages)
+    expected_count = sum(len(message["content"]) for message in expected)
+    assert value.ensure_budget(messages, 200) == expected_count
+    call(value)
+    assert calls[0]["messages"] == expected
+    assert calls[0]["messages"][0]["content"].count(OPTIMIZER_INSTRUCTIONS) == 1
+    call(value, "target")
+    assert calls[1]["messages"] == messages
+    value.config["context_window"] = expected_count + 199
+    with pytest.raises(ContextBudgetError):
+        value.ensure_budget(messages, 200)
+    # Before guidance was counted, this tiny input would have passed.
+    assert len(calls) == 2
+
+
+def test_target_responses_with_controls_are_preserved(tmp_path):
+    value, _ = backend(tmp_path, content="raw\banswer")
+    assert call(value, "target")[0] == "raw\banswer"

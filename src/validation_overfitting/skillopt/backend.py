@@ -21,6 +21,7 @@ from typing import Any, Iterator
 
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ChatTokenCounter, OptimizerResponseError, ensure_budget
+from .text_integrity import extract_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
 
 def _mapping(config: Any) -> dict[str, Any]:
@@ -105,6 +106,7 @@ class CachedBackend:
 
     def ensure_budget(self, messages: list[dict], max_tokens: int | None = None,
                       *, role: str = "optimizer", tools: Any = None) -> int:
+        messages = prepare_optimizer_messages(messages, role=role)
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         return ensure_budget(messages, count=self.count_messages,
                              context_window=int(self.config["context_window"]),
@@ -123,6 +125,7 @@ class CachedBackend:
                       tools: Any = None, tool_choice: Any = None,
                       return_message: bool = False, deployment: str | None = None,
                       timeout: float | None = None) -> tuple[Any, dict]:
+        messages = prepare_optimizer_messages(messages, role=role)
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         max_tokens = min(int(max_completion_tokens), cap)
         temperature = float(self.config.get("proposer_temperature", 0.7) if role == "optimizer"
@@ -245,18 +248,10 @@ class CachedBackend:
             raise OptimizerResponseError(
                 f"Incomplete optimizer output in {stage} (finish_reason={reason!r}); "
                 f"inspect saved call {record['cache_key']}. Increase optimizer_max_tokens if truncated.")
-        try:
-            # Use the same fenced-JSON extraction accepted by the upstream helpers.
-            from skillopt.utils import extract_json
-
-            parsed = extract_json(content)
-        except ImportError:
-            try:
-                parsed = json.loads(content)
-            except ValueError:
-                parsed = None
+        parsed = extract_optimizer_json(content)
         if not isinstance(parsed, dict):
             raise OptimizerResponseError(f"Invalid optimizer JSON in {stage}; inspect saved call {record['cache_key']}")
+        validate_generated_text(parsed, field=f"$[{json.dumps(stage)}]")
         if stage == "preflight_optimizer" and parsed != {"ready": True}:
             raise OptimizerResponseError(
                 f"Optimizer failed the JSON preflight; inspect saved call {record['cache_key']}")
