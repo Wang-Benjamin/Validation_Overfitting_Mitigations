@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Run (or resume) one experiment in its own window of tmux session `exp`.
-# Usage: bash scripts/server/03_run.sh [dataset] [seed] [validation_fraction] [extra run arguments]
-#   e.g. bash scripts/server/03_run.sh harp 0 1.0
-#        bash scripts/server/03_run.sh harp 0 1.0 --extend-epochs 5
-# Env: VO_NUM_THREADS (default 16) model calls in flight; CONFIG (default configs/experiment.yaml).
+# Run (or resume) one SkillOpt experiment in its own window of tmux session `exp`.
+# Usage: bash scripts/server/03_run.sh [dataset] [seed] [validation_fraction] [extra skillopt run arguments]
+#   e.g. bash scripts/server/03_run.sh harp 0 0.25 --epochs 10 --solver-temperature 0.7
+# Extra arguments must match an existing run's settings when resuming it.
+# Add more epochs to a finished run with:
+#   bash scripts/server/skillopt.sh extend --model qwen --dataset harp --seed 0 --validation-fraction 0.25 --additional-epochs 8
+# Env: CONFIG (default configs/skillopt.yaml).
 # To have a run restarted after every reset, add it to scripts/server/runs.txt.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"

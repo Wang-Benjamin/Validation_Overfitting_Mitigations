@@ -5,7 +5,7 @@
 # left alone, so running it again when everything is up does nothing.
 # Usage: bash scripts/server/00_resume.sh
 #        bash scripts/server/00_resume.sh harp 0 0.25
-#        bash scripts/server/00_resume.sh harp 0 0.25 --extend-epochs 10
+#        bash scripts/server/00_resume.sh harp 0 0.25 --epochs 10 --solver-temperature 0.7
 #        DRY_RUN=1 bash scripts/server/00_resume.sh   # only print what it would do
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"

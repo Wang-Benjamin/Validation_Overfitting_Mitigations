@@ -17,32 +17,36 @@ if [ -f "$LOG_DIR/vllm.log" ]; then
   grep "throughput" "$LOG_DIR/vllm.log" | tail -1
 fi
 
-for history in $(find results_v5 results_v4 results_v3 results_v2 results runs* -path "*$MODEL_NAME*" -name history.jsonl 2>/dev/null | sort); do
-  run="$(dirname "$history")"
-  [ "$(basename "$run")" = metrics ] && run="$(dirname "$run")"
-  echo
-  echo "== $run =="
-  HISTORY="$history" python3 - <<'PY'
+echo
+echo "== SkillOpt runs listed in $RUNS_FILE =="
+if [ -f "$RUNS_FILE" ]; then
+  while read -r model dataset seed fraction extra || [ -n "$model" ]; do
+    case "$model" in ''|'#'*) continue ;; esac
+    if ! STATUS="$("$VO_VENV/bin/validation-overfitting" skillopt status --config "$CONFIG" \
+        --model "$model" --dataset "$dataset" --seed "$seed" --validation-fraction "$fraction" 2>&1)"; then
+      echo "$model $dataset seed $seed val $fraction: status unavailable"
+      echo "$STATUS" | tail -3
+      continue
+    fi
+    STATUS="$STATUS" "$VO_VENV/bin/python" - <<'PY2'
 import json, os
-from pathlib import Path
-for line in Path(os.environ["HISTORY"]).read_text().splitlines():
-    if not line.strip():
+def pct(v):
+    return "  -   " if v is None else f"{100 * v:6.2f}"
+for r in json.loads(os.environ["STATUS"]):
+    run = r["run_dir"]
+    if r.get("status") == "not_started":
+        print(f"{run}: not started")
         continue
-    e = json.loads(line)
-    t = e.get("record_type")
-    if t in ("baseline", "epoch"):
-        train = e.get("train_accuracy")
-        train = "  -   " if train is None else f"{train:.4f}"
-        extra = ""
-        if t == "epoch":
-            extra = "  accepted" if e.get("accepted") else "  kept previous skill"
-        print(f"{t:8} epoch {e['epoch']:>2}  train={train}  val={e['validation_accuracy']:.4f}  test={e['test_accuracy']:.4f}{extra}")
-    elif t == "candidate":
-        print(f"           candidate {e['candidate_index']} (epoch {e['epoch']})  val={e['validation_accuracy']:.4f}")
-    elif t == "epoch_attempt_start":
-        print(f"           epoch {e['epoch']} started")
-PY
-done
+    print(f"{run}: {r.get('status')}, epoch {r.get('completed_epochs')}/{r.get('target_epochs')}, "
+          f"accepted updates {r.get('accepted_updates')}")
+    print(f"    val  {pct(r.get('baseline_validation_accuracy'))} -> {pct(r.get('final_validation_accuracy'))}   "
+          f"test {pct(r.get('baseline_test_accuracy'))} -> {pct(r.get('last_measured_test_accuracy'))}   "
+          f"gain gap {r.get('gain_gap')}")
+PY2
+  done < "$RUNS_FILE"
+else
+  echo "No $RUNS_FILE"
+fi
 
 latest="$(ls -t "$LOG_DIR"/run*.log 2>/dev/null | head -1)"
 if [ -n "$latest" ]; then

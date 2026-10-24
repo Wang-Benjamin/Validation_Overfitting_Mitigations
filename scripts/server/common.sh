@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # sourced; the variables are used by the scripts
 # Shared settings for the scripts/server scripts. Sourced, not executed.
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG="${CONFIG:-configs/experiment.yaml}"
+CONFIG="${CONFIG:-configs/skillopt.yaml}"    # SkillOpt experiment settings
 MODEL_NAME="${MODEL_NAME:-qwen}"          # the `name:` of the model entry in $CONFIG
 VLLM_ENV=vllm128
 VLLM_VERSION=0.11.0                       # built for CUDA 12.8; the server driver supports 12.8
@@ -95,7 +95,8 @@ run_is_alive() {
   "$TMUX_BIN" list-windows -t exp -F '#{window_name} #{pane_dead}' 2>/dev/null | grep -qx "$name 0"
 }
 
-# Start one run in its own window of tmux session `exp`, with the pinned environment.
+# Start one SkillOpt run in its own window of tmux session `exp`, with the pinned environment.
+# `skillopt run` also resumes a matching existing run.
 start_run() {  # model dataset seed fraction [extra run arguments...]
   local model="$1" dataset="$2" seed="$3" fraction="$4"
   shift 4
@@ -104,8 +105,8 @@ start_run() {  # model dataset seed fraction [extra run arguments...]
   log="$LOG_DIR/$name.log"
   mkdir -p "$LOG_DIR"
   command="cd '$REPO' && env OPENAI_API_KEY='$API_KEY' QWEN_API_BASE='http://localhost:$PORT/v1' \
-VO_NUM_THREADS='${VO_NUM_THREADS:-16}' PYTHONUNBUFFERED=1 \
-'$VO_VENV/bin/validation-overfitting' run --config '$CONFIG' --model '$model' --dataset '$dataset' \
+PYTHONUNBUFFERED=1 \
+'$VO_VENV/bin/validation-overfitting' skillopt run --config '$CONFIG' --model '$model' --dataset '$dataset' \
 --seed '$seed' --validation-fraction '$fraction' $* 2>&1 | tee -a '$log'"
   if tmux_has_session exp; then
     # A finished window that tmux kept would leave two windows with one name.
