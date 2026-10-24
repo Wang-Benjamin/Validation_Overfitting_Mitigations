@@ -7,6 +7,7 @@ import pytest
 
 from validation_overfitting.skillopt.backend import CachedBackend, resolve_model_config
 from validation_overfitting.skillopt.context import ContextBudgetError, OptimizerResponseError
+from validation_overfitting.skillopt.recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_MARKER
 
 
 class Counter:
@@ -121,6 +122,10 @@ def test_valid_optimizer_response_after_invalid_attempt_is_reused_without_sticky
         assert call(value) == first
     assert len(calls) == 2
     assert calls[0]["seed"] != calls[1]["seed"]
+    assert RECOVERY_MARKER not in calls[0]["messages"][0]["content"]
+    assert RECOVERY_MARKER in calls[1]["messages"][0]["content"]
+    assert "not JSON" in calls[1]["messages"][0]["content"]
+    assert calls[1]["messages"][-1] == calls[0]["messages"][-1]
     value.check_errors()
     invalid = list((tmp_path / "calls" / "invalid").rglob("*.json"))
     assert len(invalid) == 1
@@ -146,6 +151,8 @@ def test_resume_retries_after_invalid_output_with_new_deterministic_seed(tmp_pat
     assert json.loads(result[0]) == {"patch": {"edits": []}}
     assert len({request["seed"] for request in failed_calls + restarted_calls}) == 3
     assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 2
+    assert RECOVERY_MARKER in restarted_calls[0]["messages"][0]["content"]
+    assert "malformed" in restarted_calls[0]["messages"][0]["content"]
 
 
 def test_legacy_invalid_reusable_cache_is_archived_and_retried(tmp_path):
@@ -163,7 +170,9 @@ def test_legacy_invalid_reusable_cache_is_archived_and_retried(tmp_path):
     assert restarted_calls[0]["seed"] != 7
     archived = next((tmp_path / "calls" / "invalid").rglob("*.json"))
     assert "old poisoned cache" in archived.read_text()
-    assert "old poisoned cache" not in cache.read_text()
+    # The corrected request records its escaped error feedback, but the
+    # reusable response itself must contain only newly validated output.
+    assert "old poisoned cache" not in json.loads(cache.read_text())["response"]["choices"][0]["message"]["content"]
     restarted.check_errors()
 
 
@@ -317,3 +326,77 @@ def test_prepared_messages_are_budgeted_and_sent_once_and_target_is_untouched(tm
 def test_target_responses_with_controls_are_preserved(tmp_path):
     value, _ = backend(tmp_path, content="raw\banswer")
     assert call(value, "target")[0] == "raw\banswer"
+
+
+@pytest.mark.parametrize("stage,bad,good", [
+    ("analyst", {"success_patterns": ["final answer in the form \boxed{expression}"], "patch": {"edits": []}},
+                {"success_patterns": [r"final answer in the form \boxed{expression}"], "patch": {"edits": []}}),
+    ("analyst", {"patch": {"edits": [{"op": "replace", "target": "bad\b", "content": "check"}]}},
+                {"patch": {"edits": [{"op": "replace", "target": r"bad\b", "content": "check"}]}}),
+    ("merge", {"edits": [{"op": "append", "content": "\frac{1}{2}"}]},
+              {"edits": [{"op": "append", "content": r"\frac{1}{2}"}]}),
+    ("ranking", {"selected_indices": [0], "reasoning": "\theta"},
+                {"selected_indices": [0], "reasoning": r"\theta"}),
+    ("slow_update", {"slow_update_content": "\rho"}, {"slow_update_content": r"\rho"}),
+    ("meta_skill", {"meta_skill_content": "\text{check}"}, {"meta_skill_content": r"\text{check}"}),
+    ("analyst", {"patch": {}}, {"patch": {"edits": []}}),
+])
+def test_all_stages_regenerate_only_when_given_error_feedback(tmp_path, stage, bad, good):
+    import hashlib
+    from validation_overfitting.utils.io import _json_bytes
+    value, _ = backend(tmp_path)
+    calls = []
+
+    def create(**request):
+        calls.append(request)
+        correcting = RECOVERY_MARKER in request["messages"][0]["content"]
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"content": json.dumps(good if correcting else bad)}, "finish_reason": "stop"}],
+            "usage": {},
+        })
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    messages = [{"role": "user", "content": "Pool (1 edits, budget=1): original evidence"}]
+    result = value.chat_messages(messages, 200, 1, stage, role="optimizer")
+    assert json.loads(result[0]) == good
+    assert len(calls) == 2 and calls[1]["messages"][-1] == messages[0]
+    assert all(value.count_messages(r["messages"]) + r["max_tokens"] <= value.config["context_window"] for r in calls)
+    value.check_errors()
+    record = json.loads(next((tmp_path / "calls").glob("??/*.json")).read_text())
+    assert record["optimizer_recovery_version"] == OPTIMIZER_RECOVERY_VERSION
+    assert record["correction_of_attempt"] == 0
+    assert record["request_sha256"] == hashlib.sha256(_json_bytes(calls[-1])).hexdigest()
+    assert value.chat_messages(messages, 200, 1, stage, role="optimizer")[0] == result[0]
+    assert len(calls) == 2
+
+
+def test_packed_correction_budgets_actual_feedback_and_records_smaller_completion_cap(tmp_path):
+    value, _ = backend(tmp_path, optimizer_max_tokens=2000)
+    base = [{"role": "user", "content": "abc"}]
+    value.config["context_window"] = value.ensure_budget(base, 2000) + 2010
+    calls = []
+
+    def create(**request):
+        calls.append(request)
+        content = '{"patch":{"edits":[]}}' if len(calls) > 1 else "bad JSON" * 1000
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {}})
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    call(value)
+    assert len(calls) == 2
+    assert 256 <= calls[1]["max_tokens"] < calls[0]["max_tokens"]
+    assert calls[1]["messages"][-1] == base[0]
+    assert value.count_messages(calls[1]["messages"]) + calls[1]["max_tokens"] <= value.config["context_window"]
+    record = json.loads(next((tmp_path / "calls").glob("??/*.json")).read_text())
+    assert record["completion_budget_reduced"] is True
+
+
+def test_no_room_for_correction_stops_before_oversized_request(tmp_path):
+    value, calls = backend(tmp_path, content="invalid")
+    base = [{"role": "user", "content": "abc"}]
+    value.config["context_window"] = value.ensure_budget(base, 200) + 201
+    with pytest.raises(ContextBudgetError, match="correction cannot fit"):
+        call(value)
+    assert len(calls) == 1
+    assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1

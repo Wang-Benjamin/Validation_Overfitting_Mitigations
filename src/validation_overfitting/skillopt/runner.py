@@ -25,6 +25,7 @@ from .compat import atomic_json, check_dependency, restore_runtime_snapshot, run
 from .config import SkillOptConfig
 from . import reports
 from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
+from .recovery import OPTIMIZER_RECOVERY_VERSION
 
 
 def _read(path: Path) -> dict:
@@ -100,6 +101,7 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         "layout_version": 2, "test_evaluation_schedule": "epoch_end",
         "text_validation_version": TEXT_VALIDATION_VERSION,
         "proposal_guidance_version": PROPOSAL_GUIDANCE_VERSION,
+        "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION,
         "model": model.name, "model_config": model.public_dict(),
         "resolved_api_base": model.resolved_api_base(), "dataset": dataset.name,
         "dataset_config": {"name": dataset.name, **dataset.loader_options()}, "seed": seed,

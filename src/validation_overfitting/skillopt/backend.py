@@ -20,7 +20,8 @@ import time
 from typing import Any, Iterator
 
 from ..utils.io import _atomic_write, _json_bytes
-from .context import ChatTokenCounter, OptimizerResponseError, ensure_budget
+from .context import ChatTokenCounter, ContextBudgetError, OptimizerResponseError, ensure_budget
+from .recovery import OPTIMIZER_RECOVERY_VERSION, correction_messages
 from .text_integrity import extract_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
 
@@ -120,6 +121,27 @@ class CachedBackend:
                 self._errors.append(exc)
             raise
 
+    def _correction_request(self, request: dict, invalid: dict, *, tools: Any = None) -> tuple[dict, int]:
+        """Fit feedback without dropping original evidence or overflowing context."""
+        for detail_chars in (768, 256, 0):
+            messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars)
+            try:
+                tokens = self.ensure_budget(messages, request["max_tokens"], tools=tools)
+            except ContextBudgetError:
+                continue
+            return {**request, "messages": messages}, tokens
+        # A packed prompt may leave no room for feedback. Prefer a small,
+        # explicitly recorded completion-cap reduction to changing its evidence.
+        tokens = self.count_messages(messages, tools=tools)
+        available = int(self.config["context_window"]) - tokens
+        if available < min(256, request["max_tokens"]):
+            raise ContextBudgetError(
+                "Optimizer correction cannot fit its feedback and completion while retaining "
+                "the original evidence. Increase context_window or reduce evidence batches; "
+                "the invalid response is archived and the checkpoint remains resumable."
+            )
+        return {**request, "messages": messages, "max_tokens": min(request["max_tokens"], available)}, tokens
+
     def _chat_messages(self, messages: list[dict[str, Any]], max_completion_tokens: int,
                       retries: int, stage: str, *, role: str,
                       tools: Any = None, tool_choice: Any = None,
@@ -162,11 +184,13 @@ class CachedBackend:
                 content = str(choices[0].get("message", {}).get("content") or "") if choices else ""
                 self._validate_optimizer_response(content, value)
 
-            def archive_invalid(value: dict, error: OptimizerResponseError, attempt_index: int) -> None:
+            def archive_invalid(value: dict, error: OptimizerResponseError, attempt_index: int) -> dict:
                 # Diagnostics are durable before a legacy poisoned cache is removed.
-                _atomic_write(invalid_dir / f"{attempt_index:06d}.json", _json_bytes({
+                diagnostic = {
                     **value, "optimizer_attempt": attempt_index, "validation_error": str(error),
-                }))
+                }
+                _atomic_write(invalid_dir / f"{attempt_index:06d}.json", _json_bytes(diagnostic))
+                return diagnostic
 
             record = None
             if path.exists():
@@ -186,8 +210,18 @@ class CachedBackend:
                 client = self.module._get_client(role)
                 invalid_budget = max(1, int(self.config.get("api_retries", 3)) + 1) if role == "optimizer" else 1
                 attempt_index = next_attempt()
+                previous_invalid = None
+                if role == "optimizer" and attempt_index:
+                    # Resume with the last archived diagnosis, rather than
+                    # asking the same question again without error feedback.
+                    previous_invalid = json.loads((invalid_dir / f"{attempt_index - 1:06d}.json").read_text())
                 for response_attempt in range(invalid_budget):
                     actual_request = dict(request)
+                    if previous_invalid is not None:
+                        actual_request, prompt_tokens = self._correction_request(request, previous_invalid, tools=tools)
+                        print(f"  [optimizer recovery] {self.operation_identity}/{stage}: "
+                              f"correcting invalid attempt {previous_invalid['optimizer_attempt']} "
+                              f"(response {response_attempt + 1}/{invalid_budget})", flush=True)
                     if role == "optimizer" and attempt_index:
                         # Keep the reusable key stable while ensuring invalid output
                         # is not deterministically sampled again after a restart.
@@ -206,10 +240,16 @@ class CachedBackend:
                             usage.setdefault("completion_tokens", 0)
                             usage.setdefault("total_tokens", usage["prompt_tokens"] + usage["completion_tokens"])
                             record = {**identity, "request": actual_request, "cache_key": key,
+                                      "request_sha256": hashlib.sha256(_json_bytes(actual_request)).hexdigest(),
                                       "optimizer_attempt": attempt_index if role == "optimizer" else None,
                                       "response": raw, "usage": usage,
                                       "tokenizer_source": self.token_counter.source,
                                       "finish_reason": choices[0].get("finish_reason") if choices else None}
+                            if role == "optimizer":
+                                record["optimizer_recovery_version"] = OPTIMIZER_RECOVERY_VERSION
+                                record["correction_of_attempt"] = (
+                                    previous_invalid["optimizer_attempt"] if previous_invalid is not None else None)
+                                record["completion_budget_reduced"] = actual_request["max_tokens"] < max_tokens
                             self.module.tracker.record(stage, usage["prompt_tokens"], usage["completion_tokens"])
                             break
                         except Exception as exc:
@@ -222,7 +262,7 @@ class CachedBackend:
                         try:
                             validate(record)
                         except OptimizerResponseError as exc:
-                            archive_invalid(record, exc, attempt_index)
+                            previous_invalid = archive_invalid(record, exc, attempt_index)
                             attempt_index += 1
                             if response_attempt + 1 == invalid_budget:
                                 raise

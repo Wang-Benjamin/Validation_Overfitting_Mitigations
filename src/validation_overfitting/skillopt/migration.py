@@ -1,11 +1,37 @@
-"""Read-only compatibility checks before creating corrected SkillOpt runs."""
+"""Read-only compatibility checks and narrowly versioned v3 recovery adoption."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
 from ..utils.io import _save_immutable_json
+from .recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
+
+
+# Exact pre-recovery implementation shipped with harp_skillopt_v3_text_integrity.
+# Do not waive an arbitrary source hash: unrelated local changes remain errors.
+_PRE_RECOVERY_V3_SHA256 = "8653c75797bd1389c9ade733a9fc3807cc28b70896ab2df3afd4247e38cfd421"
+
+
+def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
+    if (existing.get("protocol") != "harp_skillopt_v3_text_integrity"
+            or "optimizer_recovery_version" in existing
+            or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION
+            or existing.get("implementation_sha256") != _PRE_RECOVERY_V3_SHA256):
+        return None
+    expected = {**settings, "implementation_sha256": _PRE_RECOVERY_V3_SHA256}
+    expected.pop("optimizer_recovery_version")
+    if existing != expected:
+        return None
+    return {
+        "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION,
+        "original_config_sha256": hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest(),
+        "previous_implementation_sha256": existing["implementation_sha256"],
+        "implementation_sha256": settings["implementation_sha256"],
+        "trainer_sha256": settings["trainer_sha256"],
+    }
 
 
 def check_run_settings(run_dir: Path, settings: dict) -> None:
@@ -23,10 +49,50 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
             "or another new output root. Legacy runs remain available for audit and plotting."
         )
     if existing != settings:
+        adoption = _recovery_adoption(run_dir, existing, settings)
+        if adoption is not None:
+            path = run_dir / RECOVERY_RECORD
+            if path.exists():
+                saved = json.loads(path.read_text())
+                positions = ("adopted_after_step", "adopted_after_epoch")
+                if (set(saved) != set(adoption) | set(positions)
+                        or any(saved.get(key) != value for key, value in adoption.items())
+                        or any(isinstance(saved.get(key), bool) or not isinstance(saved.get(key), int)
+                               or saved[key] < 0 for key in positions)):
+                    raise ValueError(f"Existing SkillOpt recovery settings differ: {run_dir}; use a new output_dir")
+            return
         raise ValueError(f"Existing SkillOpt configuration differs: {run_dir}; use a new output_dir")
+    if (run_dir / RECOVERY_RECORD).exists():
+        raise ValueError(f"Unexpected SkillOpt recovery adoption record: {run_dir}; inspect settings before resuming")
 
 
 def prepare_run(run_dir: Path, settings: dict):
-    """Recheck settings under the run lock, without upgrading historical runs."""
+    """Record authorized recovery adoption without changing original v3 artifacts."""
     check_run_settings(run_dir, settings)
+    path = run_dir / "config.json"
+    if path.exists():
+        existing = json.loads(path.read_text())
+        adoption = _recovery_adoption(run_dir, existing, settings)
+        if adoption is not None:
+            record = run_dir / RECOVERY_RECORD
+            if not record.exists():
+                # Read the durable generation without restoring/mutating it.
+                pointer = run_dir / "native" / "checkpoints" / "latest.json"
+                state = {}
+                if pointer.exists():
+                    reference = json.loads(pointer.read_text())
+                    relative = Path(reference["path"])
+                    if relative.is_absolute() or ".." in relative.parts:
+                        raise ValueError("Invalid checkpoint generation path")
+                    payload = (run_dir / "native" / relative).read_bytes()
+                    if hashlib.sha256(payload).hexdigest() != reference["sha256"]:
+                        raise ValueError("SkillOpt checkpoint checksum mismatch")
+                    state = json.loads(payload)["state"]
+                _save_immutable_json(record, {**adoption,
+                    "adopted_after_step": state.get("last_completed_step", 0),
+                    "adopted_after_epoch": state.get("progress", {}).get("completed_epochs", 0),
+                })
+                print(f"  [optimizer recovery] enabled {OPTIMIZER_RECOVERY_VERSION} after "
+                      f"step {state.get('last_completed_step', 0)}; original settings preserved in {path}", flush=True)
+            return
     _save_immutable_json(run_dir / "config.json", settings)

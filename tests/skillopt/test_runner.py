@@ -453,3 +453,32 @@ def test_fresh_v7_protocol_keeps_split_and_sample_membership(world, tmp_path):
     assert settings["protocol"] == "harp_skillopt_v3_text_integrity"
     assert settings["text_validation_version"] == "strict_json_text_v1"
     assert settings["proposal_guidance_version"] == "harp_evidence_v2"
+    assert settings["optimizer_recovery_version"] == "error_aware_regeneration_v1"
+
+
+def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_completed_steps(world, tmp_path):
+    from validation_overfitting.skillopt.migration import _PRE_RECOVERY_V3_SHA256
+    from validation_overfitting.skillopt.recovery import RECOVERY_RECORD
+    config = _config(tmp_path, epochs=3)
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption):
+        _execute(config)
+    root = _run_dir(config)
+    settings = _json(root / "config.json")
+    settings.pop("optimizer_recovery_version")
+    settings["implementation_sha256"] = _PRE_RECOVERY_V3_SHA256
+    (root / "config.json").write_text(json.dumps(settings))
+    original_config = (root / "config.json").read_bytes()
+    original_manifest = (root / "manifest.json").read_bytes()
+    summary = _execute(config, action="resume")
+    assert summary["completed_epochs"] == 3
+    assert summary["optimizer_recovery_mode"] == "continued"
+    assert summary["protocol"].endswith("continued_after_step_1")
+    assert (root / "config.json").read_bytes() == original_config
+    assert (root / "manifest.json").read_bytes() == original_manifest
+    assert [row["step"] for row in world.reflections].count(1) == 1
+    adoption = (root / RECOVERY_RECORD).read_bytes()
+    assert json.loads(adoption)["adopted_after_step"] == 1
+    _execute(config, action="extend", additional_epochs=1)
+    assert (root / RECOVERY_RECORD).read_bytes() == adoption
+    assert (root / "config.json").read_bytes() == original_config

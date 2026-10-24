@@ -36,6 +36,15 @@ HARP guidance is included in token budgets and requests; strict JSON extraction
 rejects ambiguous repairs. These changes do not modify the pinned trainer or
 its patch, and v1/v2 checkpoints cannot be upgraded into corrected runs.
 
+`error_aware_regeneration_v1` adds a transport-only corrective request after
+invalid optimizer output, including the latest archived failure on resume.
+Corrective requests retain original evidence, carry safely escaped diagnostics,
+and use the existing bounded invalid-response retry budget. They must pass the
+same validators before caching. There are no heuristic mathematical repairs or
+changes to the trainer/gate. A source-hash-checked pre-recovery v3 continuation
+records adoption separately without rewriting its original configuration;
+reporting separates these continuations from runs using recovery from the start.
+
 To update upstream, review the paper/code protocol, change the dependency pin,
 regenerate this diff from the pristine upstream trainer, and rerun the
 interruption, extension, and data-isolation tests. Do not replace the pin with

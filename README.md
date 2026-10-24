@@ -268,7 +268,8 @@ is `val_10000`.
 | `native/` | SkillOpt reflection, patch, memory, and trainer artifacts. |
 | `native/checkpoints/` | Atomic trainer generations and their current pointer. |
 | `calls/` | Cached valid endpoint responses for resumable operations. |
-| `calls/invalid/` | Full invalid optimizer responses and validation errors; excluded from reusable caches. |
+| `calls/invalid/` | Full invalid optimizer responses and validation errors; excluded from reusable caches and used as feedback for regeneration. |
+| `optimizer_recovery.json` | Recovery-policy adoption point and source hashes when continuing a pre-recovery v3 run; original settings stay immutable. |
 | `metrics/events.jsonl` | Chronological baseline, individual update, and epoch events. |
 | `metrics/steps.csv`, `metrics/epochs.csv` | Per-update training/validation records; baseline and epoch-end training/validation/test metrics, reuse flags, and FAR. |
 | `metrics/run_summary.json` | Gains, FAR counts, progress, and pending measurements. |
@@ -280,11 +281,45 @@ feedback, scheduler state, validation cache, and slow/meta progress. Completed
 calls and optimizer stages are reused on resume; unfinished test measurements
 at epoch boundaries finish before the next epoch starts. No intermediate skill
 is tested just because an update was accepted. Invalid optimizer responses are
-retried up to `api_retries + 1` times with deterministic alternate seeds, then stop the run if
-none pass validation. Invalid attempts remain diagnostic artifacts; resuming
-retries the operation with a fresh deterministic seed rather than replaying its
-failed response. Infrastructure and grading failures also preserve saved state
-for diagnosis.
+retried up to `api_retries + 1` times (four responses by default). After an invalid
+response, the next request includes its validation error, field/character
+locations where available, and an escaped excerpt. The optimizer regenerates
+the complete JSON response with correct serialization and the original task
+contract. Retries use deterministic alternate seeds; they never locally replace
+backspaces, repair mathematical expressions, or change raw solver answers.
+Successful corrections pass the same checks before caching; candidate skills
+still need a strictly better validation score to be accepted. If all attempts
+fail, the run stops with a resumable checkpoint. Infrastructure and grading
+failures also preserve saved state for diagnosis.
+
+The recovery policy is `error_aware_regeneration_v1`, recorded in new-run
+settings. An interrupted, unmodified pre-recovery **v3** run can use the same
+resume command after updating the checkout:
+
+```bash
+bash scripts/server/skillopt.sh resume \
+  --model qwen --dataset harp --seed 0 \
+  --validation-fraction 0.25 --output-dir results_v7
+```
+
+This narrowly supported continuation verifies the known previous implementation
+hash, unchanged trainer, and every other saved setting. It adds an immutable
+`optimizer_recovery.json` record with the last completed step/epoch and both
+implementation hashes. Original settings, completed work, valid response/patch
+caches, and checkpoint state remain reusable. Resume immediately uses the latest
+archived error as feedback, rather than starting another blind retry. V1/v2
+runs, arbitrary source changes, or changed model/training settings remain
+incompatible. Do not delete settings or edit source hashes to bypass this check.
+
+Reports distinguish runs with recovery from the start, continued runs (including
+the adoption step), and historical runs without recovery, so aggregation never
+silently pools these conditions. Corrective prompts retain the original
+evidence and are token-counted exactly. Feedback excerpts shrink when needed;
+if a tightly packed prompt still needs room, the completion cap may be reduced
+and this is recorded in the call. If neither can fit, training stops before an
+oversized request. Each call records its actual request/hash, recovery version,
+and the invalid attempt it corrects. The terminal prints `[optimizer recovery]`
+when corrective regeneration is attempted.
 
 Corrected runs start fresh. Stop an affected process with Ctrl+C, update the
 checkout, and launch a new experiment; do not resume corrupted v1/v2 checkpoints:
@@ -314,9 +349,9 @@ requests exactly once. The solver's baseline prompt and grading remain unchanged
 Decoded optimizer keys and values, cached patches, skill snapshots, and optimizer
 memory are checked for control characters. LF and CRLF line endings are allowed;
 tabs, bare CR, backspaces, form feeds, DEL, and other Unicode controls are rejected.
-Corrupted outputs are archived and retried using the existing retry budget;
-exhaustion stops with a checkpoint and diagnostics. Text is never guessed or
-silently repaired. Valid newlines are inherently ambiguous: a malformed LaTeX
+Corrupted outputs are archived and regenerated with error feedback using the
+existing retry budget; exhaustion stops with a checkpoint and diagnostics.
+Text is never guessed or silently repaired locally. Valid newlines are inherently ambiguous: a malformed LaTeX
 command that decodes into a legal newline cannot always be detected.
 
 Proposals should name a training-observed error or success, applicability
@@ -406,5 +441,7 @@ Dataset pins, configuration, skills, predictions, and upstream provenance are
 saved with each run. Reproducibility also depends on the served checkpoint,
 chat template, tokenizer, and inference engine; a stable model alias alone does
 not pin remote behavior. V7 combines text-integrity and guidance changes, so
-comparisons with v6 measure their combined effect. New SkillOpt raw results and local logs are ignored by
+comparisons with v6 measure their combined effect. Error-aware recovery is an
+additional versioned experimental condition, including any continuation point.
+New SkillOpt raw results and local logs are ignored by
 git. Back them up separately, and avoid switching code branches while training.

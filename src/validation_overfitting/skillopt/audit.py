@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import PROTOCOL_VERSION
 from .text_integrity import extract_optimizer_json, text_issues
+from .recovery import RECOVERY_RECORD, protocol_metadata
 
 
 def audit_path(path: str | Path) -> dict:
@@ -30,6 +31,11 @@ def audit_path(path: str | Path) -> dict:
             if settings.get("engine") != "skillopt":
                 raise ValueError("The directory is not a SkillOpt run")
             report["protocol"] = settings.get("protocol", "legacy_unspecified")
+            adoption_path = root / RECOVERY_RECORD
+            adoption = json.loads(adoption_path.read_text()) if adoption_path.exists() else None
+            recovery = protocol_metadata(settings, adoption)
+            report["effective_protocol"] = recovery.pop("protocol")
+            report.update(recovery)
             patterns = (
                 "initial_skill.md", "skills/**/*.md", "native/skills/*.md", "native/best_skill.md",
                 "native/steps/*/candidate_skill.md", "native/steps/*/patches/*.json",

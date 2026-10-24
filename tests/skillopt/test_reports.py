@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from validation_overfitting.skillopt.recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
 from validation_overfitting.skillopt.reports import (
     aggregate_directory, event_rows, plot_directory, plot_run, run_summary, write_metrics,
 )
@@ -216,3 +217,24 @@ def test_same_far_unit_different_protocols_never_pool_or_share_comparison_plots(
     plots = plot_directory(tmp_path)
     comparisons = [path for path in plots if path.name.startswith("gain_gap_by_fraction")]
     assert len(comparisons) == 2 and comparisons[0].parent != comparisons[1].parent
+
+
+def test_recovery_modes_and_continuation_points_are_separate_experimental_conditions(tmp_path):
+    for seed, mode in enumerate(["historical", "from_start", 3, 14]):
+        run = make_run(tmp_path, seed=seed, epoch_end=True, events=[dict(
+            record_type="epoch", event_id="epoch-1", epoch=1, measurement_complete=True,
+            accepted=True, validation_accuracy=0.4, test_accuracy=0.3, validation_delta=0.2, test_delta=0)])
+        settings = json.loads((run / "config.json").read_text())
+        settings["protocol"] = "harp_skillopt_v3_text_integrity"
+        if mode == "from_start":
+            settings["optimizer_recovery_version"] = OPTIMIZER_RECOVERY_VERSION
+        elif isinstance(mode, int):
+            (run / RECOVERY_RECORD).write_text(json.dumps({
+                "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION, "adopted_after_step": mode}))
+        (run / "config.json").write_text(json.dumps(settings))
+    aggregate = [json.loads(path.read_text()) for path in aggregate_directory(tmp_path) if path.name == "aggregate.json"]
+    assert len(aggregate) == 4
+    assert len({row["protocol"] for row in aggregate}) == 4
+    assert all(len(row["fractions"]["0.25"]["runs"]) == 1 for row in aggregate)
+    plots = [path for path in plot_directory(tmp_path) if path.name.startswith("gain_gap_by_fraction")]
+    assert len(plots) == 4 and len({path.parent for path in plots}) == 4

@@ -16,10 +16,12 @@ from validation_overfitting.config import DatasetConfig
 from validation_overfitting.datasets.base import DatasetBundle, Example
 from validation_overfitting.skillopt import backend, runner
 from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModelConfig
+from validation_overfitting.skillopt.context import OptimizerResponseError
+from validation_overfitting.skillopt.recovery import RECOVERY_MARKER
 
 
 @pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
-@pytest.mark.parametrize("inject_corruption", [False, True])
+@pytest.mark.parametrize("inject_corruption", [False, True, "until_resume"])
 def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model, inject_corruption):
     secret = "fixture-secret-must-never-enter-artifacts"
     monkeypatch.setenv("OPENAI_API_KEY", secret)
@@ -35,7 +37,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     bundle = DatasetBundle("harp", examples("train"), examples("validation"), examples("test"), "fixture", 0)
     monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
     requests = []
-    poisoned_prompts = set()
+    blocked = inject_corruption == "until_resume"
 
     class Counter:
         source = "fake_endpoint"
@@ -64,9 +66,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
                     "slow_update_content": "CHECK: preserve successful arithmetic checks.",
                     "meta_skill_content": "Preserve checks that improved training trajectories.",
                 })
-                fingerprint = json.dumps(request["messages"])
-                if inject_corruption and fingerprint not in poisoned_prompts:
-                    poisoned_prompts.add(fingerprint)
+                if inject_corruption and (blocked or RECOVERY_MARKER not in json.dumps(request["messages"])):
                     content = content.replace(r"\\boxed", r"\boxed")
         elif user == "Reply with ready.":
             content = "ready"
@@ -90,7 +90,16 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         epochs=2, train_examples=4, batch_size=2, minibatch_size=1, workers=2, analyst_workers=2,
         slow_update_samples=2, output_dir=str(tmp_path),
     )
-    summary = runner.execute(config, plot=False)[0]
+    if blocked:
+        with pytest.raises(OptimizerResponseError, match="U\\+0008"):
+            runner.execute(config, plot=False)
+        blocked = False
+        before_resume = len(requests)
+        summary = runner.execute(config, action="resume", plot=False)[0]
+        corrected = [request for role, request in requests[before_resume:] if role == "optimizer"]
+        assert RECOVERY_MARKER in json.dumps(corrected[0]["messages"])
+    else:
+        summary = runner.execute(config, plot=False)[0]
     assert summary["completed_epochs"] == 2
     assert summary["baseline_validation_accuracy"] == 0
     assert summary["final_validation_accuracy"] == 1
@@ -106,6 +115,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     assert all("test problem" not in content and "validation problem" not in content for content in optimizer_inputs)
     assert any("TRAINING_ONLY_SOLUTION" in content for content in optimizer_inputs)
     assert all(request["model"] == served_model for _, request in requests)
+    assert all("\b" not in request["messages"][0]["content"] for role, request in requests if role == "target")
     if "Qwen" in served_model:
         assert all(request["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False for _, request in requests)
     calls = len(requests)
