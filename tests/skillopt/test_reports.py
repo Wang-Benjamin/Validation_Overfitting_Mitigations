@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
+from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
 from validation_overfitting.skillopt.reports import (
     aggregate_directory, event_rows, plot_directory, plot_run, run_summary, write_metrics,
 )
@@ -258,3 +258,17 @@ def test_recovery_policy_history_is_preserved_and_separated(tmp_path):
         assert f"continued_after_step_{first_step}" in summary["protocol"]
     summaries = [json.loads(path.read_text()) for path in aggregate_directory(tmp_path) if path.name == "aggregate.json"]
     assert len(summaries) == 2
+
+
+def test_all_three_recovery_versions_remain_visible(tmp_path):
+    run = make_run(tmp_path)
+    for name, version, step in [
+        (LEGACY_RECOVERY_RECORD, "error_aware_regeneration_v1", 14),
+        (PREVIOUS_RECOVERY_RECORD, "error_aware_regeneration_v2_json_diagnostics", 27),
+        (RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, 28),
+    ]:
+        (run / name).write_text(json.dumps({"optimizer_recovery_version": version, "adopted_after_step": step}))
+    summary = run_summary(run)
+    assert len(summary["optimizer_recovery_history"]) == 3
+    assert "continued_after_step_27" in summary["protocol"]
+    assert summary["protocol"].endswith("continued_after_step_28")

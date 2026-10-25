@@ -127,6 +127,8 @@ def test_valid_optimizer_response_after_invalid_attempt_is_reused_without_sticky
     assert RECOVERY_MARKER in calls[1]["messages"][0]["content"]
     assert "not JSON" in calls[1]["messages"][0]["content"]
     assert calls[1]["messages"][-1] == calls[0]["messages"][-1]
+    assert "structured_outputs" not in calls[0].get("extra_body", {})
+    assert "grammar" in calls[1]["extra_body"]["structured_outputs"]
     value.check_errors()
     invalid = list((tmp_path / "calls" / "invalid").rglob("*.json"))
     assert len(invalid) == 1
@@ -266,7 +268,8 @@ def test_session_routes_dispatcher_and_restores_globals(tmp_path, monkeypatch):
         assert dispatcher.get_target_backend() == "openai_compatible"
         result = value.preflight()
         assert result["optimizer_json"]
-        assert len(calls) == 2
+        assert len(calls) == 3
+        assert "structured_outputs" in calls[2]["extra_body"]
         value.check_errors()
     assert module._chat_messages_impl is previous[0]
     assert dispatcher.get_target_backend() == previous[1]
@@ -366,6 +369,7 @@ def test_all_stages_regenerate_only_when_given_error_feedback(tmp_path, stage, b
     record = json.loads(next((tmp_path / "calls").glob("??/*.json")).read_text())
     assert record["optimizer_recovery_version"] == OPTIMIZER_RECOVERY_VERSION
     assert record["correction_of_attempt"] == 0
+    assert record["optimizer_grammar_version"] == "json_text_integrity_ebnf_v1"
     assert record["request_sha256"] == hashlib.sha256(_json_bytes(calls[-1])).hexdigest()
     assert value.chat_messages(messages, 200, 1, stage, role="optimizer")[0] == result[0]
     assert len(calls) == 2
@@ -435,3 +439,22 @@ def test_supplied_missing_quote_recovers_on_resume_from_old_generic_diagnostic(t
     assert archived_path.read_bytes() == original_archive
     assert call(resumed) == result and len(requests) == 1
     resumed.check_errors()
+
+
+def test_endpoint_rejecting_constraints_fails_once_without_unconstrained_fallback(tmp_path):
+    value, _ = backend(tmp_path)
+    requests = []
+
+    class Rejected(RuntimeError):
+        status_code = 400
+
+    def create(**request):
+        requests.append(request)
+        raise Rejected("unsupported structured_outputs")
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    with pytest.raises(RuntimeError, match="Endpoint rejected constrained JSON"):
+        value.chat_messages([{"role": "user", "content": "ready"}], 64, 3,
+                            "preflight_optimizer_grammar", role="optimizer")
+    assert len(requests) == 1
+    assert "structured_outputs" in requests[0]["extra_body"]

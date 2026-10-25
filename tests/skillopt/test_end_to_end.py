@@ -67,7 +67,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
                     "slow_update_content": "CHECK: preserve successful arithmetic checks.",
                     "meta_skill_content": "Preserve checks that improved training trajectories.",
                 })
-                if inject_corruption and (blocked or RECOVERY_MARKER not in json.dumps(request["messages"])):
+                if inject_corruption and (blocked or "structured_outputs" not in request.get("extra_body", {})):
                     if inject_corruption == "missing_quote_until_resume":
                         content = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
                     else:
@@ -117,6 +117,9 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
 
     assert len(test_requests()) == 2 * len(bundle.test)  # Baseline and changed epoch one only.
     optimizer_inputs = [json.dumps(request["messages"]) for role, request in requests if role == "optimizer"]
+    for role, request in requests:
+        if role == "optimizer" and RECOVERY_MARKER in json.dumps(request["messages"]):
+            assert "grammar" in request["extra_body"]["structured_outputs"]
     assert all("test problem" not in content and "validation problem" not in content for content in optimizer_inputs)
     assert any("TRAINING_ONLY_SOLUTION" in content for content in optimizer_inputs)
     assert all(request["model"] == served_model for _, request in requests)

@@ -17,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]
+# CPU-only compilation/matcher checks for the vLLM recovery grammar.
+structured-test = ["xgrammar==0.1.25"]
 # sympy's lark LaTeX backend for the offline HARP reference-checker cross-check.
 crosscheck = ["lark>=1.1"]
 # Pinned upstream OpenAI-compatible backend; the bundled trainer patch records

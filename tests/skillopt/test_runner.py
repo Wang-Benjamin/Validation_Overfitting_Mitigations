@@ -457,11 +457,11 @@ def test_fresh_v7_protocol_keeps_split_and_sample_membership(world, tmp_path):
     assert settings["optimizer_recovery_version"] == OPTIMIZER_RECOVERY_VERSION
 
 
-@pytest.mark.parametrize("origin", ["pre_recovery", "v1_from_start", "v1_continuation"])
+@pytest.mark.parametrize("origin", ["pre_recovery", "v1_from_start", "v1_continuation", "v2_from_start", "v2_continuation"])
 def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_completed_steps(world, tmp_path, origin):
     import hashlib
-    from validation_overfitting.skillopt.migration import _PRE_RECOVERY_V3_SHA256, _RECOVERY_V1_SHA256
-    from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, RECOVERY_RECORD
+    from validation_overfitting.skillopt.migration import _PRE_RECOVERY_V3_SHA256, _RECOVERY_V1_SHA256, _RECOVERY_V2_SHA256
+    from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, RECOVERY_RECORD
     config = _config(tmp_path, epochs=3)
     world.fail_reflect_step = 2
     with pytest.raises(InjectedInterruption):
@@ -471,12 +471,15 @@ def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_complet
     if origin == "v1_from_start":
         settings["optimizer_recovery_version"] = "error_aware_regeneration_v1"
         settings["implementation_sha256"] = _RECOVERY_V1_SHA256
+    elif origin == "v2_from_start":
+        settings["optimizer_recovery_version"] = "error_aware_regeneration_v2_json_diagnostics"
+        settings["implementation_sha256"] = _RECOVERY_V2_SHA256
     else:
         settings.pop("optimizer_recovery_version")
         settings["implementation_sha256"] = _PRE_RECOVERY_V3_SHA256
     (root / "config.json").write_text(json.dumps(settings))
     original_config = (root / "config.json").read_bytes()
-    if origin == "v1_continuation":
+    if origin in {"v1_continuation", "v2_continuation"}:
         (root / LEGACY_RECOVERY_RECORD).write_text(json.dumps({
             "optimizer_recovery_version": "error_aware_regeneration_v1",
             "original_config_sha256": hashlib.sha256(original_config).hexdigest(),
@@ -486,6 +489,18 @@ def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_complet
             "adopted_after_step": 0, "adopted_after_epoch": 0,
         }))
     previous = (root / LEGACY_RECOVERY_RECORD).read_bytes() if (root / LEGACY_RECOVERY_RECORD).exists() else None
+    if origin == "v2_continuation":
+        (root / PREVIOUS_RECOVERY_RECORD).write_text(json.dumps({
+            "optimizer_recovery_version": "error_aware_regeneration_v2_json_diagnostics",
+            "original_config_sha256": hashlib.sha256(original_config).hexdigest(),
+            "previous_implementation_sha256": _RECOVERY_V1_SHA256,
+            "previous_recovery_version": "error_aware_regeneration_v1",
+            "previous_recovery_record_sha256": hashlib.sha256(previous).hexdigest(),
+            "implementation_sha256": _RECOVERY_V2_SHA256,
+            "trainer_sha256": settings["trainer_sha256"],
+            "adopted_after_step": 1, "adopted_after_epoch": 1,
+        }))
+        v2_original = (root / PREVIOUS_RECOVERY_RECORD).read_bytes()
     original_manifest = (root / "manifest.json").read_bytes()
     summary = _execute(config, action="resume")
     assert summary["completed_epochs"] == 3
@@ -494,6 +509,8 @@ def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_complet
     assert (root / "config.json").read_bytes() == original_config
     if previous is not None:
         assert (root / LEGACY_RECOVERY_RECORD).read_bytes() == previous
+    if origin == "v2_continuation":
+        assert (root / PREVIOUS_RECOVERY_RECORD).read_bytes() == v2_original
     assert (root / "manifest.json").read_bytes() == original_manifest
     assert [row["step"] for row in world.reflections].count(1) == 1
     adoption = (root / RECOVERY_RECORD).read_bytes()

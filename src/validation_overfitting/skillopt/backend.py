@@ -22,6 +22,7 @@ from typing import Any, Iterator
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ChatTokenCounter, ContextBudgetError, OptimizerResponseError, ensure_budget
 from .recovery import OPTIMIZER_RECOVERY_VERSION, correction_messages
+from .structured import GRAMMAR_VERSION, constrained_extra_body
 from .text_integrity import OptimizerJSONError, parse_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
 
@@ -161,6 +162,8 @@ class CachedBackend:
         if "qwen" in str(request["model"]).lower():
             request["extra_body"] = {"chat_template_kwargs": {
                 "enable_thinking": bool(self.config.get("enable_thinking", False))}}
+        if role == "optimizer" and stage == "preflight_optimizer_grammar":
+            request["extra_body"] = constrained_extra_body(request.get("extra_body"))
         if tools:
             request["tools"] = tools
             if tool_choice is not None:
@@ -225,6 +228,7 @@ class CachedBackend:
                     actual_request = dict(request)
                     if previous_invalid is not None:
                         actual_request, prompt_tokens = self._correction_request(request, previous_invalid, tools=tools)
+                        actual_request["extra_body"] = constrained_extra_body(actual_request.get("extra_body"))
                         print(f"  [optimizer recovery] {self.operation_identity}/{stage}: "
                               f"correcting invalid attempt {previous_invalid['optimizer_attempt']} "
                               f"(response {response_attempt + 1}/{invalid_budget})", flush=True)
@@ -256,9 +260,17 @@ class CachedBackend:
                                 record["correction_of_attempt"] = (
                                     previous_invalid["optimizer_attempt"] if previous_invalid is not None else None)
                                 record["completion_budget_reduced"] = actual_request["max_tokens"] < max_tokens
+                                if "structured_outputs" in actual_request.get("extra_body", {}):
+                                    record["optimizer_grammar_version"] = GRAMMAR_VERSION
                             self.module.tracker.record(stage, usage["prompt_tokens"], usage["completion_tokens"])
                             break
                         except Exception as exc:
+                            if ("structured_outputs" in actual_request.get("extra_body", {})
+                                    and getattr(exc, "status_code", None) in {400, 422}):
+                                raise RuntimeError(
+                                    "Endpoint rejected constrained JSON decoding. Enable structured-output "
+                                    "grammar support (the project's vLLM 0.11.0 server supports it). "
+                                    f"No unconstrained fallback was used: {exc}") from exc
                             last_error = exc
                             if attempt + 1 < max(1, retries):
                                 time.sleep(min(2 ** attempt, 30))
@@ -300,7 +312,7 @@ class CachedBackend:
             raise OptimizerResponseError(
                 f"Invalid optimizer JSON in {stage}: {exc}; inspect saved call {record['cache_key']}") from exc
         validate_generated_text(parsed, field=f"$[{json.dumps(stage)}]")
-        if stage == "preflight_optimizer" and parsed != {"ready": True}:
+        if stage in {"preflight_optimizer", "preflight_optimizer_grammar"} and parsed != {"ready": True}:
             raise OptimizerResponseError(
                 f"Optimizer failed the JSON preflight; inspect saved call {record['cache_key']}")
         expected = {"analyst": ("patch", dict), "merge": ("edits", list),
@@ -343,6 +355,10 @@ class CachedBackend:
             answer, usage = chat_optimizer(system="Return only a valid JSON object.",
                 user='Return exactly {"ready": true}.', max_completion_tokens=64,
                 stage="preflight_optimizer")
+        with self.operation("preflight/optimizer_grammar"):
+            chat_optimizer(system="Return only a valid JSON object.",
+                user='Return exactly {"ready": true}.', max_completion_tokens=64,
+                stage="preflight_optimizer_grammar")
         try:
             parsed = json.loads(answer)
             if parsed != {"ready": True}:
@@ -352,7 +368,8 @@ class CachedBackend:
                              f"chat template, and thinking mode (finish_reason={usage.get('finish_reason')!r})") from exc
         result = {"model": self.config["model"], "available_models": available,
                   "tokenizer_source": self.token_counter.source,
-                  "context_window": self.config["context_window"], "optimizer_json": True}
+                  "context_window": self.config["context_window"], "optimizer_json": True,
+                  "optimizer_grammar_version": GRAMMAR_VERSION}
         _atomic_write(self.run_dir / "preflight.json", _json_bytes(result))
         return result
 

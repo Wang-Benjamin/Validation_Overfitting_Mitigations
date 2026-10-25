@@ -52,6 +52,13 @@ and escaped newlines as well as LaTeX escaping. Known v1 recovery runs can
 continue through a new immutable adoption record; both policy transitions are
 preserved for reporting. The trainer and its provenance patch remain unchanged.
 
+`error_aware_regeneration_v3_constrained_json` adds vLLM grammar constraints to
+corrective optimizer requests and an endpoint capability preflight. The grammar
+constrains JSON serialization/control encodings without a semantic edit filter.
+CPU tests compile it with XGrammar 0.1.25 and check real matcher acceptance,
+including malformed LaTeX escapes and missing quotes. Known v2 continuations
+append a third immutable policy record; all earlier settings and records remain.
+
 To update upstream, review the paper/code protocol, change the dependency pin,
 regenerate this diff from the pristine upstream trainer, and rerun the
 interruption, extension, and data-isolation tests. Do not replace the pin with
