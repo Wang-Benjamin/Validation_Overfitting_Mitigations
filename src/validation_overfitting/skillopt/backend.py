@@ -22,7 +22,7 @@ from typing import Any, Iterator
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ChatTokenCounter, ContextBudgetError, OptimizerResponseError, ensure_budget
 from .recovery import OPTIMIZER_RECOVERY_VERSION, correction_messages
-from .text_integrity import extract_optimizer_json, prepare_optimizer_messages, validate_generated_text
+from .text_integrity import OptimizerJSONError, parse_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
 
 def _mapping(config: Any) -> dict[str, Any]:
@@ -189,6 +189,12 @@ class CachedBackend:
                 diagnostic = {
                     **value, "optimizer_attempt": attempt_index, "validation_error": str(error),
                 }
+                choices = value["response"].get("choices") or []
+                content = str(choices[0].get("message", {}).get("content") or "") if choices else ""
+                try:
+                    parse_optimizer_json(content)
+                except OptimizerJSONError as exc:
+                    diagnostic["json_issue"] = exc.issue
                 _atomic_write(invalid_dir / f"{attempt_index:06d}.json", _json_bytes(diagnostic))
                 return diagnostic
 
@@ -288,9 +294,11 @@ class CachedBackend:
             raise OptimizerResponseError(
                 f"Incomplete optimizer output in {stage} (finish_reason={reason!r}); "
                 f"inspect saved call {record['cache_key']}. Increase optimizer_max_tokens if truncated.")
-        parsed = extract_optimizer_json(content)
-        if not isinstance(parsed, dict):
-            raise OptimizerResponseError(f"Invalid optimizer JSON in {stage}; inspect saved call {record['cache_key']}")
+        try:
+            parsed = parse_optimizer_json(content)
+        except OptimizerJSONError as exc:
+            raise OptimizerResponseError(
+                f"Invalid optimizer JSON in {stage}: {exc}; inspect saved call {record['cache_key']}") from exc
         validate_generated_text(parsed, field=f"$[{json.dumps(stage)}]")
         if stage == "preflight_optimizer" and parsed != {"ready": True}:
             raise OptimizerResponseError(

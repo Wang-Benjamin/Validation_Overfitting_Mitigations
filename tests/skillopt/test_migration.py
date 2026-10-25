@@ -87,3 +87,41 @@ def test_invalid_adoption_positions_are_refused(tmp_path, position):
     with pytest.raises(ValueError, match="recovery settings differ"):
         check_run_settings(tmp_path, settings())
     assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("origin", ["v1_from_start", "v1_continuation"])
+def test_v1_policy_update_checks_known_source_and_preserves_all_original_records(tmp_path, origin):
+    from validation_overfitting.skillopt.migration import _RECOVERY_V1_SHA256
+    from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD
+    if origin == "v1_from_start":
+        old = {**settings(), "optimizer_recovery_version": "error_aware_regeneration_v1",
+               "implementation_sha256": _RECOVERY_V1_SHA256}
+        (tmp_path / "config.json").write_text(json.dumps(old))
+    else:
+        legacy(tmp_path)
+        (tmp_path / LEGACY_RECOVERY_RECORD).write_text(json.dumps({
+            "optimizer_recovery_version": "error_aware_regeneration_v1",
+            "original_config_sha256": hashlib.sha256((tmp_path / "config.json").read_bytes()).hexdigest(),
+            "previous_implementation_sha256": _PRE_RECOVERY_V3_SHA256,
+            "implementation_sha256": _RECOVERY_V1_SHA256,
+            "trainer_sha256": settings()["trainer_sha256"],
+            "adopted_after_step": 14, "adopted_after_epoch": 2,
+        }))
+    before = snapshot(tmp_path)
+    check_run_settings(tmp_path, settings())
+    assert snapshot(tmp_path) == before
+    prepare_run(tmp_path, settings())
+    after = snapshot(tmp_path)
+    assert {key: value for key, value in after.items() if key != RECOVERY_RECORD} == before
+    new = json.loads((tmp_path / RECOVERY_RECORD).read_text())
+    assert new["previous_recovery_version"] == "error_aware_regeneration_v1"
+    assert new["previous_implementation_sha256"] == _RECOVERY_V1_SHA256
+    if origin == "v1_continuation":
+        assert new["previous_recovery_record_sha256"] == hashlib.sha256(before[LEGACY_RECOVERY_RECORD]).hexdigest()
+        original = json.loads((tmp_path / LEGACY_RECOVERY_RECORD).read_text())
+        original["implementation_sha256"] = "unknown-source"
+        (tmp_path / LEGACY_RECOVERY_RECORD).write_text(json.dumps(original))
+        before = snapshot(tmp_path)
+        with pytest.raises(ValueError, match="recovery settings differ"):
+            prepare_run(tmp_path, settings())
+        assert snapshot(tmp_path) == before

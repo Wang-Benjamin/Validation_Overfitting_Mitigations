@@ -45,6 +45,13 @@ changes to the trainer/gate. A source-hash-checked pre-recovery v3 continuation
 records adoption separately without rewriting its original configuration;
 reporting separates these continuations from runs using recovery from the start.
 
+`error_aware_regeneration_v2_json_diagnostics` retains strict extraction while
+reporting exact JSON decoder locations and focused excerpts, including for
+previously archived generic failures. Corrective prompts cover missing quotes
+and escaped newlines as well as LaTeX escaping. Known v1 recovery runs can
+continue through a new immutable adoption record; both policy transitions are
+preserved for reporting. The trainer and its provenance patch remain unchanged.
+
 To update upstream, review the paper/code protocol, change the dependency pin,
 regenerate this diff from the pristine upstream trainer, and rerun the
 interruption, extension, and data-isolation tests. Do not replace the pin with

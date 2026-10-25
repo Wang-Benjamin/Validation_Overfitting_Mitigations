@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from validation_overfitting.skillopt.recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
+from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
 from validation_overfitting.skillopt.reports import (
     aggregate_directory, event_rows, plot_directory, plot_run, run_summary, write_metrics,
 )
@@ -238,3 +238,23 @@ def test_recovery_modes_and_continuation_points_are_separate_experimental_condit
     assert all(len(row["fractions"]["0.25"]["runs"]) == 1 for row in aggregate)
     plots = [path for path in plot_directory(tmp_path) if path.name.startswith("gain_gap_by_fraction")]
     assert len(plots) == 4 and len({path.parent for path in plots}) == 4
+
+
+def test_recovery_policy_history_is_preserved_and_separated(tmp_path):
+    for seed, first_step in enumerate([14, 20]):
+        run = make_run(tmp_path, seed=seed, epoch_end=True)
+        settings = json.loads((run / "config.json").read_text())
+        settings["protocol"] = "harp_skillopt_v3_text_integrity"
+        (run / "config.json").write_text(json.dumps(settings))
+        (run / LEGACY_RECOVERY_RECORD).write_text(json.dumps({
+            "optimizer_recovery_version": "error_aware_regeneration_v1", "adopted_after_step": first_step}))
+        before = run_summary(run)
+        assert before["optimizer_recovery_version"] == "error_aware_regeneration_v1"
+        (run / RECOVERY_RECORD).write_text(json.dumps({
+            "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION, "adopted_after_step": 27}))
+        summary = run_summary(run)
+        assert len(summary["optimizer_recovery_history"]) == 2
+        assert summary["protocol"].endswith("continued_after_step_27")
+        assert f"continued_after_step_{first_step}" in summary["protocol"]
+    summaries = [json.loads(path.read_text()) for path in aggregate_directory(tmp_path) if path.name == "aggregate.json"]
+    assert len(summaries) == 2

@@ -7,28 +7,62 @@ import json
 from pathlib import Path
 
 from ..utils.io import _save_immutable_json
-from .recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
+from .recovery import LEGACY_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
 
 
 # Exact pre-recovery implementation shipped with harp_skillopt_v3_text_integrity.
 # Do not waive an arbitrary source hash: unrelated local changes remain errors.
 _PRE_RECOVERY_V3_SHA256 = "8653c75797bd1389c9ade733a9fc3807cc28b70896ab2df3afd4247e38cfd421"
+_RECOVERY_V1_SHA256 = "19f8b5562971d5dc64062154f4fecb81503a4c1a30ec0ab4ebc28e710c565d20"
+_RECOVERY_V1 = "error_aware_regeneration_v1"
+
+
+def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
+    positions = ("adopted_after_step", "adopted_after_epoch")
+    if (not isinstance(saved, dict) or set(saved) != set(expected) | set(positions)
+            or any(saved.get(key) != value for key, value in expected.items())
+            or any(isinstance(saved.get(key), bool) or not isinstance(saved.get(key), int)
+                   or saved[key] < 0 for key in positions)):
+        raise ValueError(f"Existing SkillOpt recovery settings differ: {run_dir}; use a new output_dir")
 
 
 def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
     if (existing.get("protocol") != "harp_skillopt_v3_text_integrity"
-            or "optimizer_recovery_version" in existing
-            or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION
-            or existing.get("implementation_sha256") != _PRE_RECOVERY_V3_SHA256):
+            or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION):
         return None
-    expected = {**settings, "implementation_sha256": _PRE_RECOVERY_V3_SHA256}
-    expected.pop("optimizer_recovery_version")
+    version = existing.get("optimizer_recovery_version")
+    if version is None and "optimizer_recovery_version" not in existing:
+        expected = {**settings, "implementation_sha256": _PRE_RECOVERY_V3_SHA256}
+        expected.pop("optimizer_recovery_version")
+    elif version == _RECOVERY_V1:
+        expected = {**settings, "implementation_sha256": _RECOVERY_V1_SHA256,
+                    "optimizer_recovery_version": _RECOVERY_V1}
+    else:
+        return None
     if existing != expected:
         return None
+    config_hash = hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest()
+    previous = run_dir / LEGACY_RECOVERY_RECORD
+    previous_hash, previous_impl = None, existing["implementation_sha256"]
+    if previous.exists():
+        if version is not None:
+            raise ValueError(f"Unexpected original recovery adoption record: {run_dir}")
+        saved = json.loads(previous.read_text())
+        _validate_adoption(saved, {
+            "optimizer_recovery_version": _RECOVERY_V1,
+            "original_config_sha256": config_hash,
+            "previous_implementation_sha256": _PRE_RECOVERY_V3_SHA256,
+            "implementation_sha256": _RECOVERY_V1_SHA256,
+            "trainer_sha256": settings["trainer_sha256"],
+        }, run_dir)
+        previous_hash = hashlib.sha256(previous.read_bytes()).hexdigest()
+        previous_impl, version = _RECOVERY_V1_SHA256, _RECOVERY_V1
     return {
         "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION,
-        "original_config_sha256": hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest(),
-        "previous_implementation_sha256": existing["implementation_sha256"],
+        "original_config_sha256": config_hash,
+        "previous_implementation_sha256": previous_impl,
+        "previous_recovery_version": version,
+        "previous_recovery_record_sha256": previous_hash,
         "implementation_sha256": settings["implementation_sha256"],
         "trainer_sha256": settings["trainer_sha256"],
     }
@@ -53,16 +87,10 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD
             if path.exists():
-                saved = json.loads(path.read_text())
-                positions = ("adopted_after_step", "adopted_after_epoch")
-                if (set(saved) != set(adoption) | set(positions)
-                        or any(saved.get(key) != value for key, value in adoption.items())
-                        or any(isinstance(saved.get(key), bool) or not isinstance(saved.get(key), int)
-                               or saved[key] < 0 for key in positions)):
-                    raise ValueError(f"Existing SkillOpt recovery settings differ: {run_dir}; use a new output_dir")
+                _validate_adoption(json.loads(path.read_text()), adoption, run_dir)
             return
         raise ValueError(f"Existing SkillOpt configuration differs: {run_dir}; use a new output_dir")
-    if (run_dir / RECOVERY_RECORD).exists():
+    if any((run_dir / name).exists() for name in (RECOVERY_RECORD, LEGACY_RECOVERY_RECORD)):
         raise ValueError(f"Unexpected SkillOpt recovery adoption record: {run_dir}; inspect settings before resuming")
 
 
@@ -88,10 +116,12 @@ def prepare_run(run_dir: Path, settings: dict):
                     if hashlib.sha256(payload).hexdigest() != reference["sha256"]:
                         raise ValueError("SkillOpt checkpoint checksum mismatch")
                     state = json.loads(payload)["state"]
-                _save_immutable_json(record, {**adoption,
+                saved = {**adoption,
                     "adopted_after_step": state.get("last_completed_step", 0),
                     "adopted_after_epoch": state.get("progress", {}).get("completed_epochs", 0),
-                })
+                }
+                _validate_adoption(saved, adoption, run_dir)
+                _save_immutable_json(record, saved)
                 print(f"  [optimizer recovery] enabled {OPTIMIZER_RECOVERY_VERSION} after "
                       f"step {state.get('last_completed_step', 0)}; original settings preserved in {path}", flush=True)
             return

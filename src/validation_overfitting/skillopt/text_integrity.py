@@ -85,22 +85,62 @@ def validate_generated_text(value: Any, *, field: str = "$") -> None:
         raise OptimizerResponseError("Corrupted generated text: " + json.dumps(issue, ensure_ascii=True))
 
 
-def extract_optimizer_json(content: str) -> dict | None:
-    """Extract strict JSON, including fences, without heuristic JSON repairs.
+class OptimizerJSONError(ValueError):
+    """A strict extraction/parse failure with safely serializable diagnostics."""
+
+    def __init__(self, issue: dict) -> None:
+        self.issue = issue
+        super().__init__(json.dumps(issue, ensure_ascii=True))
+
+
+def parse_optimizer_json(content: str) -> dict:
+    """Extract strict JSON and retain exact failure locations, without repairs.
 
     The upstream tolerant fallback can discard an invalid LaTeX backslash.
     Only return text that upstream's ordinary json.loads path also preserves.
     """
-    fences = re.findall(r"```json\s*(.*?)```", content, flags=re.DOTALL | re.IGNORECASE)
+    fences = list(re.finditer(r"```json\s*(.*?)```", content, flags=re.DOTALL | re.IGNORECASE))
     if len(fences) > 1:
-        return None
+        raise OptimizerJSONError({"kind": "ambiguous", "message": "Multiple JSON fences; return one complete object"})
     if fences:
-        candidate = fences[0]
+        candidate, start = fences[0].group(1), fences[0].start(1)
     else:
         match = re.search(r"\{.*\}", content, flags=re.DOTALL)
-        candidate = match.group(0) if match else content
+        candidate, start = (match.group(0), match.start()) if match else (content, 0)
     try:
         parsed = json.loads(candidate)
-    except ValueError:
+    except json.JSONDecodeError as error:
+        position = start + error.pos
+        issue = {"kind": "syntax", "message": error.msg,
+                 "offset": error.pos, "line": error.lineno, "column": error.colno,
+                 "response_offset": position, "response_line": content.count("\n", 0, position) + 1,
+                 "response_column": position - content.rfind("\n", 0, position),
+                 "excerpt": content[max(0, position - 96):position + 96]}
+        if error.pos < len(candidate):
+            issue["code_point"] = f"U+{ord(candidate[error.pos]):04X}"
+        if error.msg.startswith("Invalid control character"):
+            issue["hint"] = (
+                "Check for a missing closing double quote before this position. "
+                r"A line break INSIDE a JSON string must be escaped as \n; "
+                "ordinary line breaks are allowed between JSON fields."
+            )
+        elif error.msg.startswith("Unterminated string"):
+            issue["hint"] = "Close the JSON string and escape any embedded double quotes or LaTeX backslashes."
+        elif error.msg.startswith("Invalid \\escape"):
+            issue["hint"] = "Escape LaTeX backslashes inside JSON strings; do not remove the mathematical commands."
+        raise OptimizerJSONError(issue) from error
+    except ValueError as error:
+        # Preserve the old extractor's handling of other decoder failures,
+        # such as Python's excessive-integer-digit limit: retry the response.
+        raise OptimizerJSONError({"kind": "syntax", "message": str(error)}) from error
+    if not isinstance(parsed, dict):
+        raise OptimizerJSONError({"kind": "schema", "message": "Expected a JSON object", "actual_type": type(parsed).__name__})
+    return parsed
+
+
+def extract_optimizer_json(content: str) -> dict | None:
+    """Compatibility wrapper for callers that only need a valid object or None."""
+    try:
+        return parse_optimizer_json(content)
+    except OptimizerJSONError:
         return None
-    return parsed if isinstance(parsed, dict) else None

@@ -453,28 +453,47 @@ def test_fresh_v7_protocol_keeps_split_and_sample_membership(world, tmp_path):
     assert settings["protocol"] == "harp_skillopt_v3_text_integrity"
     assert settings["text_validation_version"] == "strict_json_text_v1"
     assert settings["proposal_guidance_version"] == "harp_evidence_v2"
-    assert settings["optimizer_recovery_version"] == "error_aware_regeneration_v1"
+    from validation_overfitting.skillopt.recovery import OPTIMIZER_RECOVERY_VERSION
+    assert settings["optimizer_recovery_version"] == OPTIMIZER_RECOVERY_VERSION
 
 
-def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_completed_steps(world, tmp_path):
-    from validation_overfitting.skillopt.migration import _PRE_RECOVERY_V3_SHA256
-    from validation_overfitting.skillopt.recovery import RECOVERY_RECORD
+@pytest.mark.parametrize("origin", ["pre_recovery", "v1_from_start", "v1_continuation"])
+def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_completed_steps(world, tmp_path, origin):
+    import hashlib
+    from validation_overfitting.skillopt.migration import _PRE_RECOVERY_V3_SHA256, _RECOVERY_V1_SHA256
+    from validation_overfitting.skillopt.recovery import LEGACY_RECOVERY_RECORD, RECOVERY_RECORD
     config = _config(tmp_path, epochs=3)
     world.fail_reflect_step = 2
     with pytest.raises(InjectedInterruption):
         _execute(config)
     root = _run_dir(config)
     settings = _json(root / "config.json")
-    settings.pop("optimizer_recovery_version")
-    settings["implementation_sha256"] = _PRE_RECOVERY_V3_SHA256
+    if origin == "v1_from_start":
+        settings["optimizer_recovery_version"] = "error_aware_regeneration_v1"
+        settings["implementation_sha256"] = _RECOVERY_V1_SHA256
+    else:
+        settings.pop("optimizer_recovery_version")
+        settings["implementation_sha256"] = _PRE_RECOVERY_V3_SHA256
     (root / "config.json").write_text(json.dumps(settings))
     original_config = (root / "config.json").read_bytes()
+    if origin == "v1_continuation":
+        (root / LEGACY_RECOVERY_RECORD).write_text(json.dumps({
+            "optimizer_recovery_version": "error_aware_regeneration_v1",
+            "original_config_sha256": hashlib.sha256(original_config).hexdigest(),
+            "previous_implementation_sha256": _PRE_RECOVERY_V3_SHA256,
+            "implementation_sha256": _RECOVERY_V1_SHA256,
+            "trainer_sha256": settings["trainer_sha256"],
+            "adopted_after_step": 0, "adopted_after_epoch": 0,
+        }))
+    previous = (root / LEGACY_RECOVERY_RECORD).read_bytes() if (root / LEGACY_RECOVERY_RECORD).exists() else None
     original_manifest = (root / "manifest.json").read_bytes()
     summary = _execute(config, action="resume")
     assert summary["completed_epochs"] == 3
     assert summary["optimizer_recovery_mode"] == "continued"
     assert summary["protocol"].endswith("continued_after_step_1")
     assert (root / "config.json").read_bytes() == original_config
+    if previous is not None:
+        assert (root / LEGACY_RECOVERY_RECORD).read_bytes() == previous
     assert (root / "manifest.json").read_bytes() == original_manifest
     assert [row["step"] for row in world.reflections].count(1) == 1
     adoption = (root / RECOVERY_RECORD).read_bytes()

@@ -1,0 +1,10 @@
+{
+  "batch_size": 8,
+  "success_patterns": ["Always end with a final answer in the form \\boxed{expression}", "Use concrete mathematical steps and checks for final answer validation"],
+  "patch": {
+    "reasoning": "Multiple trajectories consistently end with a final answer in the form \\boxed{expression}, and several include validation steps. These patterns are generalizable and align with the skill's purpose.",
+    "edits": [
+      {"op": "append", "content": "### Final Answer\nAlways conclude with a final answer in the form \\boxed{expression}.}
+    ]
+  }
+}

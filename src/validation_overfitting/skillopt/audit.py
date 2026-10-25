@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import PROTOCOL_VERSION
 from .text_integrity import extract_optimizer_json, text_issues
-from .recovery import RECOVERY_RECORD, protocol_metadata
+from .recovery import LEGACY_RECOVERY_RECORD, RECOVERY_RECORD, protocol_metadata
 
 
 def audit_path(path: str | Path) -> dict:
@@ -33,7 +33,9 @@ def audit_path(path: str | Path) -> dict:
             report["protocol"] = settings.get("protocol", "legacy_unspecified")
             adoption_path = root / RECOVERY_RECORD
             adoption = json.loads(adoption_path.read_text()) if adoption_path.exists() else None
-            recovery = protocol_metadata(settings, adoption)
+            previous_path = root / LEGACY_RECOVERY_RECORD
+            previous = json.loads(previous_path.read_text()) if previous_path.exists() else None
+            recovery = protocol_metadata(settings, adoption, previous)
             report["effective_protocol"] = recovery.pop("protocol")
             report.update(recovery)
             patterns = (

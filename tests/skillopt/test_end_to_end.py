@@ -5,6 +5,7 @@ functions are replaced, so wire and stage-contract regressions are visible.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,7 @@ from validation_overfitting.skillopt.recovery import RECOVERY_MARKER
 
 
 @pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
-@pytest.mark.parametrize("inject_corruption", [False, True, "until_resume"])
+@pytest.mark.parametrize("inject_corruption", [False, True, "until_resume", "missing_quote_until_resume"])
 def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model, inject_corruption):
     secret = "fixture-secret-must-never-enter-artifacts"
     monkeypatch.setenv("OPENAI_API_KEY", secret)
@@ -37,7 +38,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     bundle = DatasetBundle("harp", examples("train"), examples("validation"), examples("test"), "fixture", 0)
     monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
     requests = []
-    blocked = inject_corruption == "until_resume"
+    blocked = inject_corruption in {"until_resume", "missing_quote_until_resume"}
 
     class Counter:
         source = "fake_endpoint"
@@ -67,7 +68,10 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
                     "meta_skill_content": "Preserve checks that improved training trajectories.",
                 })
                 if inject_corruption and (blocked or RECOVERY_MARKER not in json.dumps(request["messages"])):
-                    content = content.replace(r"\\boxed", r"\boxed")
+                    if inject_corruption == "missing_quote_until_resume":
+                        content = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
+                    else:
+                        content = content.replace(r"\\boxed", r"\boxed")
         elif user == "Reply with ready.":
             content = "ready"
         else:
@@ -91,7 +95,8 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         slow_update_samples=2, output_dir=str(tmp_path),
     )
     if blocked:
-        with pytest.raises(OptimizerResponseError, match="U\\+0008"):
+        expected = "Invalid optimizer JSON" if inject_corruption == "missing_quote_until_resume" else "U\\+0008"
+        with pytest.raises(OptimizerResponseError, match=expected):
             runner.execute(config, plot=False)
         blocked = False
         before_resume = len(requests)
@@ -128,7 +133,10 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     if inject_corruption:
         invalid = [json.loads(path.read_text()) for path in tmp_path.glob("**/calls/invalid/**/*.json")]
         assert {row["stage"] for row in invalid} >= {"analyst", "merge", "ranking", "slow_update", "meta_skill"}
-        assert all("U+0008" in row["validation_error"] for row in invalid)
+        if inject_corruption == "missing_quote_until_resume":
+            assert all(row["json_issue"]["line"] == 7 and row["json_issue"]["column"] == 123 for row in invalid)
+        else:
+            assert all("U+0008" in row["validation_error"] for row in invalid)
         from validation_overfitting.skillopt.text_integrity import text_issues
         assert all(not list(text_issues(path.read_bytes().decode())) for path in tmp_path.glob("**/skills/**/*.md"))
     assert all(secret not in path.read_text() for path in tmp_path.rglob("*.json"))

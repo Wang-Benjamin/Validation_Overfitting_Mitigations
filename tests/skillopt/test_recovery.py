@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from validation_overfitting.skillopt.recovery import RECOVERY_MARKER, correction_messages
 from validation_overfitting.skillopt.text_integrity import OPTIMIZER_INSTRUCTIONS
@@ -29,3 +30,29 @@ def test_large_invalid_response_does_not_grow_the_correction_conversation():
     assert "X" * 257 not in messages[0]["content"]
     assert '"excerpt_truncated": true' in messages[0]["content"]
     assert len(correction_messages(messages, invalid)) == len(messages)
+
+
+def test_old_generic_archive_is_rediagnosed_and_old_recovery_instruction_is_replaced():
+    raw = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
+    invalid = {"stage": "analyst", "validation_error": "Invalid optimizer JSON in analyst",
+               "response": {"choices": [{"message": {"content": raw}}]}}
+    original = [{"role": "system", "content": "Analyze.\n[SkillOpt recovery error_aware_regeneration_v1]\nold feedback"},
+                {"role": "user", "content": "Original evidence"}]
+    messages = correction_messages(original, invalid)
+    system = messages[0]["content"]
+    assert "old feedback" not in system and system.count("[SkillOpt recovery ") == 1
+    assert '"json_issue"' in system and '"line": 7' in system and '"column": 123' in system
+    assert "closing double quote" in system
+    assert "\x00" not in system and "\b" not in system
+    assert messages[-1] == original[-1]
+
+
+def test_json_failure_far_beyond_prefix_still_gets_focused_error_excerpt():
+    raw = '{"reasoning":"' + 'x' * 5000 + '","content":"broken-quote-here\n}'
+    invalid = {"stage": "analyst", "validation_error": "Invalid optimizer JSON",
+               "response": {"choices": [{"message": {"content": raw}}]}}
+    messages = correction_messages([{"role": "user", "content": "Evidence"}], invalid, detail_chars=256)
+    system = messages[0]["content"]
+    assert "broken-quote-here" in system
+    assert '"excerpt_truncated": true' in system
+    assert len(system) < 5000

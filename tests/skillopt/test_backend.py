@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -400,3 +401,37 @@ def test_no_room_for_correction_stops_before_oversized_request(tmp_path):
         call(value)
     assert len(calls) == 1
     assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 1
+
+
+def test_supplied_missing_quote_recovers_on_resume_from_old_generic_diagnostic(tmp_path):
+    raw = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
+    failed, _ = backend(tmp_path, content=raw, api_retries=0)
+    with pytest.raises(OptimizerResponseError, match='"line": 7'):
+        call(failed)
+    archived_path = next((tmp_path / "calls" / "invalid").rglob("*.json"))
+    archived = json.loads(archived_path.read_text())
+    assert archived["json_issue"]["column"] == 123
+    # Reproduce the user's old on-disk record: no parser locations were saved.
+    archived.pop("json_issue")
+    archived["validation_error"] = "Invalid optimizer JSON in analyst"
+    archived_path.write_text(json.dumps(archived))
+    original_archive = archived_path.read_bytes()
+    resumed, _ = backend(tmp_path)
+    requests = []
+    good = {"patch": {"edits": [{"op": "append", "content": "### Final Answer\n" + r"Use \boxed{expression}."}]}}
+
+    def create(**request):
+        requests.append(request)
+        system = request["messages"][0]["content"]
+        assert '"json_issue"' in system and '"line": 7' in system and '"column": 123' in system
+        assert "missing closing double quote" in system
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"content": json.dumps(good)}, "finish_reason": "stop"}], "usage": {}})
+
+    resumed.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    result = call(resumed)
+    assert json.loads(result[0]) == good
+    assert len(requests) == 1
+    assert archived_path.read_bytes() == original_archive
+    assert call(resumed) == result and len(requests) == 1
+    resumed.check_errors()
