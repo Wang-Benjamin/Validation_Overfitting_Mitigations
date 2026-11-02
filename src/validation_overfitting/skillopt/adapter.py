@@ -32,7 +32,7 @@ def safe_id(example_id: str) -> str:
 
 def _item(example: Example, split: str) -> dict:
     item = {"id": safe_id(example.id), "example_id": example.id,
-            "question": example.task, "task_type": example.category or "harp",
+            "question": example.task, "task_type": example.category or example.domain,
             "split": split}
     if split == "train":
         answer = (example.grading_payload.get("answer_choice")
@@ -87,7 +87,7 @@ class HarpDataLoader(BaseDataLoader):
         elif split in {"valid_unseen", "test"}:
             items, canonical = self.test_items, "test"
         else:
-            raise ValueError(f"Unknown HARP evaluation split {split!r}")
+            raise ValueError(f"Unknown {self.bundle.name.upper()} evaluation split {split!r}")
         selected = list(items[:env_num] if env_num else items)
         return BatchSpec(phase="eval", split=canonical, seed=seed,
                          batch_size=len(selected), payload=selected)
@@ -154,7 +154,7 @@ class HarpAdapter(EnvAdapter):
                 answer, usage = chat_target(system=system, user=item["question"],
                     max_completion_tokens=self.max_completion_tokens,
                     retries=max(1, int(self.model_config.get("api_retries", 3))),
-                    stage="harp_" + item["split"])
+                    stage=self.dataloader.bundle.name + "_" + item["split"])
             conversation = [{"role": "system", "content": system},
                             {"role": "user", "content": item["question"]},
                             {"role": "assistant", "content": answer}]
@@ -190,7 +190,7 @@ class HarpAdapter(EnvAdapter):
         return results
 
     def get_task_types(self) -> list[str]:
-        return sorted({item["task_type"] for item in self.dataloader.train_items}) or ["harp"]
+        return sorted({item["task_type"] for item in self.dataloader.train_items}) or [self.dataloader.bundle.name]
 
     def get_error_minibatch_prompt(self) -> str:
         return super().get_error_minibatch_prompt() + "\n\n" + self._math_prompt()

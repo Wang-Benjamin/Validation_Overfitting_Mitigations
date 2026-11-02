@@ -33,7 +33,7 @@ OPTIMIZER_INSTRUCTIONS = (
 )
 
 
-def prepare_optimizer_messages(messages: list[dict], *, role: str = "optimizer") -> list[dict]:
+def prepare_optimizer_messages(messages: list[dict], *, role: str = "optimizer", dataset: str = "harp") -> list[dict]:
     """Prepare exactly the same messages for budgeting, cache keys, and requests."""
     if role != "optimizer":
         return messages
@@ -41,12 +41,13 @@ def prepare_optimizer_messages(messages: list[dict], *, role: str = "optimizer")
            for message in messages):
         return messages
     prepared = [dict(message) for message in messages]
+    instructions = OPTIMIZER_INSTRUCTIONS.replace("For HARP proposals,", f"For {dataset.upper()} proposals,")
     for message in prepared:
         if message.get("role") == "system" and isinstance(message.get("content"), str):
-            message["content"] += "\n\n" + OPTIMIZER_INSTRUCTIONS
+            message["content"] += "\n\n" + instructions
             break
     else:
-        prepared.insert(0, {"role": "system", "content": OPTIMIZER_INSTRUCTIONS})
+        prepared.insert(0, {"role": "system", "content": instructions})
     return prepared
 
 

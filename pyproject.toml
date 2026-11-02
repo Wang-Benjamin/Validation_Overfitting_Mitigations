@@ -26,6 +26,7 @@ crosscheck = ["lark>=1.1"]
 skillopt = [
   "skillopt @ git+https://github.com/microsoft/SkillOpt.git@1a44050fc53aa4938a7a3927b6cca550491bfe51",
   "transformers>=4.51,<5",
+  "pyarrow>=14", # MATH's pinned Parquet source; imported only when loading it.
 ]
 
 [project.scripts]

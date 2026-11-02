@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("harp",)
+DATASET_NAMES = ("harp", "math")
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
 # error_grounded_v1: map-reduce error ledger plus sampled failed examples
@@ -82,11 +82,11 @@ class DatasetConfig:
         if isinstance(self.split_seed, bool) or not isinstance(self.split_seed, int):
             raise ValueError("split_seed must be an integer")
         if (self.source_url is None) != (self.sha256 is None):
-            raise ValueError("HARP needs both source_url and sha256, or neither for the built-in pin")
+            raise ValueError(f"{self.name.upper()} needs both source_url and sha256, or neither for the built-in pin")
         if self.split not in (None, "stratified_70_15_15"):
-            raise ValueError("HARP supports only split: stratified_70_15_15")
+            raise ValueError(f"{self.name.upper()} supports only split: stratified_70_15_15")
         if self.stratify_by not in (None, ("level", "subject")):
-            raise ValueError("HARP supports only stratify_by: [level, subject]")
+            raise ValueError(f"{self.name.upper()} supports only stratify_by: [level, subject]")
 
     def loader_options(self) -> dict[str, Any]:
         """Keyword options for ``load_dataset_bundle`` besides name and seed."""

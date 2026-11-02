@@ -95,7 +95,8 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         implementation.update(str(path.relative_to(source)).encode())
         implementation.update(path.read_bytes())
     return {
-        "engine": "skillopt", "protocol": PROTOCOL_VERSION, "upstream_commit": UPSTREAM_COMMIT,
+        "engine": "skillopt", "protocol": PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1),
+        "upstream_commit": UPSTREAM_COMMIT,
         "implementation_sha256": implementation.hexdigest(),
         "trainer_sha256": hashlib.sha256((source / "_vendor" / "trainer.py").read_bytes()).hexdigest(),
         "layout_version": 2, "test_evaluation_schedule": "epoch_end",
@@ -372,6 +373,7 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
     chosen = list(selections(config, filters))
     check_dependency()
     from .adapter import HarpAdapter
+    from .math_adapter import MathAdapter
     from .backend import backend_session
     from ._vendor.trainer import ReflACTTrainer
 
@@ -409,11 +411,16 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             if action == "extend":
                 plan = extend_plan(run_dir, additional_epochs)
             state = restore_runtime_snapshot(run_dir / "native")
-            with backend_session(model.public_dict(), run_dir, seed=seed) as backend:
+            backend_config = model.public_dict()
+            if dataset.name == "math":
+                backend_config["dataset_name"] = dataset.name
+            with backend_session(backend_config, run_dir, seed=seed) as backend:
                 if preflight:
                     backend.preflight()
                 flat = native_config(config, model, seed, run_dir, plan)
-                adapter = HarpAdapter(bundle, selected_validation, flat, backend)
+                flat["env"] = bundle.name
+                adapter_type = {"harp": HarpAdapter, "math": MathAdapter}[bundle.name]
+                adapter = adapter_type(bundle, selected_validation, flat, backend)
                 adapter.setup(flat)
                 observer = ExperimentObserver(run_dir, adapter, backend, plot=plot)
                 try:

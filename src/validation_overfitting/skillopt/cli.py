@@ -93,7 +93,7 @@ def _add_overrides(parser: argparse.ArgumentParser) -> None:
 
 
 def add_skillopt_parser(commands: Any) -> None:
-    parser = commands.add_parser("skillopt", help="Train, resume, extend, and report SkillOpt HARP experiments")
+    parser = commands.add_parser("skillopt", help="Train, resume, extend, and report SkillOpt math experiments")
     subcommands = parser.add_subparsers(dest="skillopt_command", required=True)
     audit = subcommands.add_parser("audit", help="Inspect a skill or run for corrupted generated text, without model calls")
     audit.add_argument("--path", required=True, help="Markdown skill file or SkillOpt run directory")

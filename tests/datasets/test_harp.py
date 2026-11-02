@@ -184,7 +184,7 @@ class HarpConfigTests(unittest.TestCase):
             {"name": "harp", "split": "random"},
             {"name": "harp", "split_seed": True},
             {"name": "mmlu_pro"},
-            {"name": "math"},
+            {"name": "unknown"},
         ):
             with self.assertRaises(ValueError):
                 DatasetConfig(**bad)

@@ -5,7 +5,7 @@ skill document for a frozen language model. It records training, validation,
 and held-out test accuracy, and the false-acceptance rate (FAR). No model weights
 are updated.
 
-The current dataset is **HARP**. Two experiment engines are available:
+The supported datasets are **HARP** and **MATH**. Two experiment engines are available:
 
 | Engine | Optimization process | Default output |
 | --- | --- | --- |
@@ -189,6 +189,52 @@ runs cannot be upgraded in place: start from an empty skill in `results_v7` or
 another fresh output root. Existing skills, memory, response caches, and metrics
 are not imported. Matching seeds reproduce split membership and epoch samples.
 `--no-plots` suppresses live figure updates without suppressing metrics.
+
+## MATH with Qwen3-4B
+
+[`configs/skillopt_math.yaml`](configs/skillopt_math.yaml) runs MATH with
+`Qwen/Qwen3-4B`, thinking disabled, and the same SkillOpt settings as the HARP
+experiment. The existing HARP configurations and model-serving scripts retain
+their defaults. Install or refresh the SkillOpt extra to include the Parquet
+reader:
+
+```bash
+python -m pip install -e '.[test,skillopt]'
+validation-overfitting skillopt estimate --config configs/skillopt_math.yaml \
+  --model qwen --dataset math --seed 0 --validation-fraction 0.25
+CONFIG=configs/skillopt_math.yaml bash scripts/server/skillopt.sh run \
+  --model qwen --dataset math --seed 0 --validation-fraction 0.25 --epochs 10
+```
+
+Use the same `CONFIG=configs/skillopt_math.yaml` prefix with the wrapper's
+`resume`, `extend`, and `status` commands. For one small training batch, use
+`validation-overfitting skillopt run --config configs/skillopt_math_smoke.yaml`.
+Both run commands require the Qwen3-4B endpoint to be running. The smoke run
+still scores the selected validation subset and full test split.
+
+The [MATH adapter](src/validation_overfitting/datasets/math.py) loads the
+12,500-problem [mirror](https://huggingface.co/datasets/qwedsacf/competition_math)
+linked by the [authors' repository](https://github.com/hendrycks/math), pinned to
+revision `e839825f9ec5c6cfa585c654a59610969ec13993` and verified by SHA-256. That
+mirror pools the original train and test partitions. This experiment makes a
+new stratified 70/15/15 split by level and subject, following HARP's protocol;
+these results are not scores on MATH's original official test split. The two
+`Level ?` records retain an explicit unknown-level category. Empty final boxes
+are excluded and logged; identical tasks are deduplicated and conflicting
+labels are dropped before splitting. The manifest records source details,
+exclusions, split IDs, and split hashes.
+
+Final answers are extracted from reference solutions with the existing balanced
+box extractor, including nested LaTeX, `\\fbox`, and unbraced `\\boxed` forms.
+MATH predictions use the same last-box convention as its reference extraction;
+raw solver responses remain saved unchanged. Extracted references are wrapped
+in math delimiters so escaped currency symbols also parse correctly.
+The shared `math-verify` grader, epoch sampling, training-only references,
+reflection, JSON/LaTeX format correction, validation acceptance, test measurement,
+resume, and reporting are reused. MATH adds source/answer normalization and
+dataset-specific optimizer wording. No additional answer-rewriting model is introduced.
+Outputs are under `results_v7/math/skillopt/qwen/`, with protocol
+`math_skillopt_v3_text_integrity`, separate from HARP results.
 
 ## HARP protocol and metrics
 
@@ -382,7 +428,7 @@ real validation and test splits and requires a running endpoint.
 The earlier integration accepted syntactically valid JSON whose decoded text
 contained backspaces in place of the LaTeX command `\boxed`. In JSON, write
 `"\\boxed{A}"` to preserve the intended `\boxed{A}`. All optimizer stages now
-receive a serialized escaping example and evidence-based HARP proposal guidance.
+receive a serialized escaping example and evidence-based, dataset-specific proposal guidance.
 These instructions are included in token budgets, request cache keys, and actual
 requests exactly once. The solver's baseline prompt and grading remain unchanged.
 
@@ -462,7 +508,7 @@ target finishes. Do not interchange the two extension options.
 
 Historical `results_v4/` used a shared full-validation baseline; `results_v3/`
 used `error_grounded_v1`. Older MATH, BigCodeBench, and MMLU-Pro pilots are
-historical artifacts; current configuration accepts HARP only. Their protocols
+historical artifacts; current configurations accept HARP and MATH. Those pilots' protocols
 and baselines should not be pooled with `results_v5`, `results_v6`, or `results_v7`.
 
 ## Verification and reproducibility

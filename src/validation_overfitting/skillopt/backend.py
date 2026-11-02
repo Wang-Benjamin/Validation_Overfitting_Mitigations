@@ -108,7 +108,7 @@ class CachedBackend:
 
     def ensure_budget(self, messages: list[dict], max_tokens: int | None = None,
                       *, role: str = "optimizer", tools: Any = None) -> int:
-        messages = prepare_optimizer_messages(messages, role=role)
+        messages = prepare_optimizer_messages(messages, role=role, dataset=self.config.get("dataset_name", "harp"))
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         return ensure_budget(messages, count=self.count_messages,
                              context_window=int(self.config["context_window"]),
@@ -148,7 +148,7 @@ class CachedBackend:
                       tools: Any = None, tool_choice: Any = None,
                       return_message: bool = False, deployment: str | None = None,
                       timeout: float | None = None) -> tuple[Any, dict]:
-        messages = prepare_optimizer_messages(messages, role=role)
+        messages = prepare_optimizer_messages(messages, role=role, dataset=self.config.get("dataset_name", "harp"))
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         max_tokens = min(int(max_completion_tokens), cap)
         temperature = float(self.config.get("proposer_temperature", 0.7) if role == "optimizer"

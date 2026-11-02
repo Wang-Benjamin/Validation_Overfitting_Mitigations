@@ -13,16 +13,18 @@ from typing import Any, Mapping
 
 from .base import Dataset, DatasetBundle, Example
 from .harp import HarpDataset
+from .math import MathDataset
 from .splits import _assert_disjoint
 
 
 REGISTRY: dict[str, Dataset] = {
-    dataset.name: dataset for dataset in (HarpDataset(),)
+    dataset.name: dataset for dataset in (HarpDataset(), MathDataset())
 }
 
 # Accepted spellings after lowercasing and removing non-alphanumerics.
 ALIASES = {
     "harp": "harp",
+    "math": "math",
 }
 
 
@@ -34,11 +36,11 @@ def load_dataset_bundle(
 ) -> DatasetBundle:
     """Load one dataset and make fixed, disjoint splits.
 
-    ``name`` accepts ``harp`` (with punctuation variants). HARP uses a seeded
+    ``name`` accepts ``harp`` and ``math`` (with punctuation variants). Both use a seeded
     70/15/15 split that keeps one test split per ``split_seed``.
     ``rows_by_split`` bypasses the download and accepts split-shaped rows.
-    Remaining ``options`` go to the dataset's loader (for HARP:
-    ``source_url``, ``sha256``, ``split_seed``).
+    Remaining ``options`` go to the dataset's loader:
+    ``source_url``, ``sha256``, ``split_seed``.
     """
 
     if not isinstance(seed, int):
