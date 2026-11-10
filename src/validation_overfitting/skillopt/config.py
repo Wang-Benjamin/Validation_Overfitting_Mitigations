@@ -87,6 +87,7 @@ class SkillOptConfig:
     optimizer_temperature: float | None = None
     solver_max_tokens: int | None = None
     optimizer_max_tokens: int | None = None
+    validation_holdouts: int = 1
 
     def __post_init__(self) -> None:
         converted_models = tuple(
@@ -111,7 +112,7 @@ class SkillOptConfig:
         for name in (
             "epochs", "train_examples", "batch_size", "accumulation", "minibatch_size",
             "merge_batch_size", "workers", "analyst_workers", "learning_rate",
-            "min_learning_rate", "slow_update_samples",
+            "min_learning_rate", "slow_update_samples", "validation_holdouts",
         ):
             _integer(name, getattr(self, name))
         if self.min_learning_rate > self.learning_rate:
@@ -155,7 +156,10 @@ class SkillOptConfig:
 
     def public_dict(self) -> dict[str, Any]:
         """Return reproducibility settings, containing credential names only."""
-        return asdict(self)
+        settings = asdict(self)
+        if self.validation_holdouts == 1:
+            settings.pop("validation_holdouts")
+        return settings
 
 
 def load_config(path: str | Path, overrides: Mapping[str, Any] | None = None) -> SkillOptConfig:

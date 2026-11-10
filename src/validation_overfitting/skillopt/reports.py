@@ -27,11 +27,14 @@ EVENT_COLUMNS = [
     "far_numerator", "far_denominator", "far_rate", "cumulative_validation_evaluations",
     "action", "previous_validation_accuracy", "candidate_validation_delta", "candidate_hash",
     "candidate_repeated", "validation_cache_hit", "generated_edit_count", "selected_edit_count",
+    "holdout_accuracies", "previous_holdout_accuracies", "candidate_holdout_accuracies", "improved_holdouts",
+    "regression_numerator", "regression_denominator", "regression_rate",
+    "cumulative_regression_numerator", "cumulative_regression_denominator", "cumulative_regression_rate",
 ]
 SUMMARY_METRICS = (
     "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",
     "final_test_accuracy", "validation_gain", "test_gain", "gain_gap", "accepted_updates",
-    "far_rate", "cumulative_validation_evaluations",
+    "far_rate", "regression_rate", "cumulative_validation_evaluations",
 )
 
 
@@ -49,7 +52,7 @@ def _csv(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> bytes:
 
 
 def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
-    """Read chronological records and derive gains and measured cumulative FAR."""
+    """Read chronological records and derive gains, cumulative FAR, and regressions."""
 
     epoch_end = _json(Path(run_dir) / "config.json").get("test_evaluation_schedule") == "epoch_end"
     events = _load_jsonl(Path(run_dir) / "metrics" / "events.jsonl")
@@ -58,6 +61,8 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
     measured: list[dict[str, Any]] = []
     rows = []
     update_index = 0
+    regression_numerator = regression_denominator = 0
+    has_regression_measurement = False
     for event in events:
         row = dict(event)
         event_id = row.get("event_id")
@@ -67,6 +72,17 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             seen.add(str(event_id))
         if row.get("record_type") == "update":
             update_index += 1
+            if row.get("accepted") and row.get("regression_denominator") is not None:
+                regression_numerator += row["regression_numerator"]
+                regression_denominator += row["regression_denominator"]
+                has_regression_measurement = True
+        if has_regression_measurement:
+            row.update(
+                cumulative_regression_numerator=regression_numerator,
+                cumulative_regression_denominator=regression_denominator,
+                cumulative_regression_rate=(regression_numerator / regression_denominator
+                                            if regression_denominator else 0.0),
+            )
         if row.get("record_type") == ("epoch" if epoch_end else "update"):
             if row.get("accepted") and row.get("test_delta") is not None:
                 measured.append(row)
@@ -154,6 +170,9 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "model": config.get("model"), "seed": config.get("seed"),
         "validation_fraction": config.get("validation_fraction"),
         "validation_size": baseline.get("validation_size", manifest.get("validation_size")),
+        "validation_holdout_sizes": [len(ids) for ids in manifest["validation_holdout_ids"]]
+            if "validation_holdout_ids" in manifest else None,
+        "validation_required_votes": manifest.get("validation_required_votes"),
         "initial_epochs": plan.get("initial_epochs", config.get("initial_epochs", config.get("epochs"))),
         "target_epochs": target, "completed_epochs": completed,
         "status": "complete" if target is not None and completed >= target and not pending else "partial",
@@ -173,6 +192,9 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "pending_test_evaluations": pending,
         "far_numerator": final.get("far_numerator", 0), "far_denominator": final.get("far_denominator", 0),
         "far_rate": final.get("far_rate"),
+        "regression_numerator": final.get("cumulative_regression_numerator"),
+        "regression_denominator": final.get("cumulative_regression_denominator"),
+        "regression_rate": final.get("cumulative_regression_rate"),
         "cumulative_validation_evaluations": final.get("cumulative_validation_evaluations", 0),
         "proposal_outcomes": outcomes,
         "acceptance_rate": outcomes["all"]["acceptance_rate"],

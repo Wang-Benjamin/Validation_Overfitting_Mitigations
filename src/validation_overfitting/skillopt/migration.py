@@ -17,6 +17,9 @@ _RECOVERY_V1_SHA256 = "19f8b5562971d5dc64062154f4fecb81503a4c1a30ec0ab4ebc28e710
 _RECOVERY_V1 = "error_aware_regeneration_v1"
 _RECOVERY_V2_SHA256 = "f0d87863835039466fbc063f1b5b6a87313e9696ea6e526e75b040350141b190"
 _RECOVERY_V2 = "error_aware_regeneration_v2_json_diagnostics"
+# Exact single-validation implementation before the opt-in holdout gate.
+_PRE_HOLDOUT_IMPLEMENTATION = "ca09926916edfade0d76bf87cc0e81906ecfe4ed88c264362a2e422587530f94"
+_PRE_HOLDOUT_TRAINER = "23f378c3b2277a419585041ffbf07c8bbcd6b0b6ccf8a1861d70737735984b82"
 
 
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
@@ -32,6 +35,9 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
     if (existing.get("protocol") != "harp_skillopt_v3_text_integrity"
             or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION):
         return None
+    original_trainer = existing.get("trainer_sha256")
+    if original_trainer not in {settings["trainer_sha256"], _PRE_HOLDOUT_TRAINER}:
+        return None
     version = existing.get("optimizer_recovery_version")
     if version is None and "optimizer_recovery_version" not in existing:
         expected = {**settings, "implementation_sha256": _PRE_RECOVERY_V3_SHA256}
@@ -44,6 +50,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
                     "optimizer_recovery_version": _RECOVERY_V2}
     else:
         return None
+    expected["trainer_sha256"] = original_trainer
     if existing != expected:
         return None
     config_hash = hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest()
@@ -58,7 +65,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
             "original_config_sha256": config_hash,
             "previous_implementation_sha256": _PRE_RECOVERY_V3_SHA256,
             "implementation_sha256": _RECOVERY_V1_SHA256,
-            "trainer_sha256": settings["trainer_sha256"],
+            "trainer_sha256": original_trainer,
         }, run_dir)
         previous_hash = hashlib.sha256(previous.read_bytes()).hexdigest()
         previous_impl, version = _RECOVERY_V1_SHA256, _RECOVERY_V1
@@ -74,11 +81,11 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
             "previous_recovery_version": version,
             "previous_recovery_record_sha256": previous_hash,
             "implementation_sha256": _RECOVERY_V2_SHA256,
-            "trainer_sha256": settings["trainer_sha256"],
+            "trainer_sha256": original_trainer,
         }, run_dir)
         previous_hash = hashlib.sha256(intermediate.read_bytes()).hexdigest()
         previous_impl, version = _RECOVERY_V2_SHA256, _RECOVERY_V2
-    return {
+    adoption = {
         "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION,
         "original_config_sha256": config_hash,
         "previous_implementation_sha256": previous_impl,
@@ -87,6 +94,14 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
         "implementation_sha256": settings["implementation_sha256"],
         "trainer_sha256": settings["trainer_sha256"],
     }
+    record = run_dir / RECOVERY_RECORD
+    if original_trainer == _PRE_HOLDOUT_TRAINER and record.exists():
+        # The optional holdout gate leaves the single-set trajectory intact.
+        saved = json.loads(record.read_text())
+        if isinstance(saved, dict) and saved.get("implementation_sha256") == _PRE_HOLDOUT_IMPLEMENTATION:
+            return {**adoption, "implementation_sha256": _PRE_HOLDOUT_IMPLEMENTATION,
+                    "trainer_sha256": _PRE_HOLDOUT_TRAINER}
+    return adoption
 
 
 def check_run_settings(run_dir: Path, settings: dict) -> None:
@@ -103,7 +118,12 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
             f"{settings['protocol']!r}. Preserve {run_dir} and start a fresh run in results_v7 "
             "or another new output root. Legacy runs remain available for audit and plotting."
         )
-    if existing != settings:
+    single_set_pre_holdout = (
+        settings.get("training", {}).get("validation_holdouts", 1) == 1
+        and existing == {**settings, "implementation_sha256": _PRE_HOLDOUT_IMPLEMENTATION,
+                         "trainer_sha256": _PRE_HOLDOUT_TRAINER}
+    )
+    if existing != settings and not single_set_pre_holdout:
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD
@@ -145,5 +165,5 @@ def prepare_run(run_dir: Path, settings: dict):
                 _save_immutable_json(record, saved)
                 print(f"  [optimizer recovery] enabled {OPTIMIZER_RECOVERY_VERSION} after "
                       f"step {state.get('last_completed_step', 0)}; original settings preserved in {path}", flush=True)
-            return
+        return
     _save_immutable_json(run_dir / "config.json", settings)

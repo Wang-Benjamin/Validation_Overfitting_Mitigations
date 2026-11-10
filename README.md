@@ -266,9 +266,9 @@ budget is 2,048 tokens to leave more room within its 8,192-token context.
 
 Every run begins with an empty skill body (plus SkillOpt's empty protected
 slow-update field when enabled), evaluated on its selected validation subset
-and full test split. **Fast and slow skill changes both require strictly
+and full test split. By default, **fast and slow skill changes both require strictly
 higher validation accuracy; ties are rejected.** At the end of each epoch, after
-fast, slow, and meta updates finish, the retained best skill is evaluated on the
+fast, slow, and meta updates finish, the retained skill is evaluated on the
 full test split **once**. If no skill change was accepted in that epoch, its
 test accuracy is reused from the previous epoch (or baseline), without any new
 test calls. Validation gating still runs for each candidate. Test outcomes never
@@ -292,6 +292,33 @@ scoring and skill-aware appendix extensions are disabled.
   FAR and gain scatter count one retained skill per changed epoch, even when
   several fast or slow updates were accepted. Individual update FAR is no
   longer measured; historical reports retain their original measurement unit.
+
+### Multi-holdout ensemble on HARP
+
+```bash
+bash scripts/server/skillopt.sh run --model qwen --dataset harp \
+  --validation-fraction 1.0 --validation-holdouts 3
+```
+
+This uses Qwen3-4B and all 765 validation items from the existing 70/15/15
+split. For each seed, the run partitions the seeded validation order into
+three disjoint holdouts of 255 items and records their IDs in `manifest.json`.
+Both fast and slow candidates must strictly improve over the current skill
+on at least two holdouts. A tie casts no vote. Overall validation accuracy
+is still computed across all 765 items, so it can decrease after an acceptance.
+Test accuracy is measured on the retained skill at the usual epoch boundaries.
+
+The run uses the configured epochs, seeds, and optimizer settings. Outputs
+go under `results_v7/harp/skillopt/qwen/holdouts_3/val_10000/`. Use the same
+flags with `estimate`, `status`, `resume`, and `extend`.
+
+For each accepted update, `metrics/steps.csv` records the fraction of validation
+items solved by the incumbent that the candidate now misses. The rate is zero
+when the incumbent solved no items. [SAGE, Eq. 7](https://arxiv.org/html/2609.36043v1#S3.SS2)
+
+The cumulative rate in `metrics/epochs.csv`
+and `metrics/run_summary.json` pools the numerator and denominator across
+accepted updates and is blank until the first acceptance.
 
 ## Results, recovery, and plotting
 

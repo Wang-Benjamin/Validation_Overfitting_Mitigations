@@ -23,6 +23,7 @@ from ..utils.io import _atomic_write, _json_bytes, _load_jsonl, _save_immutable_
 from . import PROTOCOL_VERSION, UPSTREAM_COMMIT
 from .compat import atomic_json, check_dependency, restore_runtime_snapshot, run_lock
 from .config import SkillOptConfig
+from .holdouts import HoldoutEnsemble
 from . import reports
 from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
 from .recovery import OPTIMIZER_RECOVERY_VERSION
@@ -56,8 +57,17 @@ def selections(config: SkillOptConfig, filters: dict | None = None):
 
 
 def run_directory(config, model, dataset, seed, fraction) -> Path:
-    return (Path(config.output_dir) / _safe_token(dataset.name) / "skillopt" / _safe_token(model.name)
-            / f"val_{round(fraction * 10000):05d}" / f"seed_{seed}")
+    root = Path(config.output_dir) / _safe_token(dataset.name) / "skillopt" / _safe_token(model.name)
+    if config.validation_holdouts > 1:
+        root /= f"holdouts_{config.validation_holdouts}"
+    return root / f"val_{round(fraction * 10000):05d}" / f"seed_{seed}"
+
+
+def _validation(config, bundle, fraction, seed):
+    selected = validation_subset(bundle.validation, fraction, seed)
+    ensemble = (HoldoutEnsemble([example.id for example in selected], config.validation_holdouts)
+                if config.validation_holdouts > 1 else None)
+    return selected, ensemble
 
 
 def _positive(value, name):
@@ -94,8 +104,11 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
     for path in sorted(source.rglob("*.py")):
         implementation.update(str(path.relative_to(source)).encode())
         implementation.update(path.read_bytes())
+    protocol = PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1)
+    if config.validation_holdouts > 1:
+        protocol += f"_multi_holdout_{config.validation_holdouts}"
     return {
-        "engine": "skillopt", "protocol": PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1),
+        "engine": "skillopt", "protocol": protocol,
         "upstream_commit": UPSTREAM_COMMIT,
         "implementation_sha256": implementation.hexdigest(),
         "trainer_sha256": hashlib.sha256((source / "_vendor" / "trainer.py").read_bytes()).hexdigest(),
@@ -191,7 +204,7 @@ class ExperimentObserver:
         _save_immutable_bytes(self.run_dir / relative, skill.encode("utf-8"))
         return str(relative)
 
-    def _baseline(self, skill, validation_accuracy):
+    def _baseline(self, skill, validation_accuracy, holdout_accuracies=None):
         event = self._find("baseline")
         if event is None:
             settings = _read(self.run_dir / "config.json")
@@ -207,6 +220,8 @@ class ExperimentObserver:
                 "test_reused": False, "test_source_event_id": "baseline",
                 "train_accuracy": None, "cumulative_validation_evaluations": manifest["validation_size"],
             }
+            if holdout_accuracies is not None:
+                event["holdout_accuracies"] = holdout_accuracies
             self.events.append(event)
             self._flush()
         if event["test_accuracy"] is None:
@@ -257,6 +272,13 @@ class ExperimentObserver:
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
             "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
         }
+        if "holdout_accuracies" in previous:
+            event["holdout_accuracies"] = (record["candidate_holdout_accuracies"] if accepted
+                                           else previous["holdout_accuracies"])
+            for field in ("candidate_holdout_accuracies", "previous_holdout_accuracies", "improved_holdouts",
+                          "regression_numerator", "regression_denominator", "regression_rate"):
+                if field in record:
+                    event[field] = record[field]
         self.events.append(event)
         self._flush()
 
@@ -274,9 +296,12 @@ class ExperimentObserver:
             n = sum(row.get("rollout_n", 0) for row in rows)
             correct = sum(round(row.get("rollout_hard", 0) * row.get("rollout_n", 0)) for row in rows)
             event = {
-                **retained, "record_type": "epoch", "event_id": event_id,
+                "record_type": "epoch", "event_id": event_id,
                 "epoch": epoch, "step": step, "update_type": None, "action": None,
                 "accepted": bool(accepted), "accepted_update_count": accepted,
+                "skill_version": retained["skill_version"], "skill_path": retained["skill_path"],
+                "validation_accuracy": retained["validation_accuracy"],
+                "cumulative_validation_evaluations": retained["cumulative_validation_evaluations"],
                 "candidate_validation_accuracy": None,
                 "previous_validation_accuracy": previous["validation_accuracy"],
                 "candidate_validation_delta": None, "candidate_hash": None,
@@ -291,13 +316,15 @@ class ExperimentObserver:
                 "test_source_event_id": event_id if accepted
                     else previous.get("test_source_event_id", previous["event_id"]),
             }
+            if "holdout_accuracies" in retained:
+                event["holdout_accuracies"] = retained["holdout_accuracies"]
             self.events.append(event)
             self._flush()
             if not accepted:
                 print(f"[test epoch {epoch}] no accepted changes; reusing accuracy={event['test_accuracy']:.4f}", flush=True)
                 return
         skill = (self.run_dir / event["skill_path"]).read_bytes().decode("utf-8")
-        print(f"[test epoch {epoch}] evaluating retained best skill v{event['skill_version']} on full test split", flush=True)
+        print(f"[test epoch {epoch}] evaluating retained skill v{event['skill_version']} on full test split", flush=True)
         result = self._test(event["test_source_event_id"], skill)
         event.update(test_accuracy=result, test_delta=result - event["previous_test_accuracy"],
                      test_evaluated=True, measurement_complete=True)
@@ -311,7 +338,7 @@ class ExperimentObserver:
             if self.backend and hasattr(self.backend, "check_errors"):
                 self.backend.check_errors()
         elif event == "baseline":
-            self._baseline(payload["skill"], payload["validation_accuracy"])
+            self._baseline(payload["skill"], payload["validation_accuracy"], payload.get("holdout_accuracies"))
         elif event == "step":
             record = payload["record"]
             self._update(f"step_{record['step']:04d}", record, payload["skill"], record["epoch"], record["step"], "fast")
@@ -328,10 +355,12 @@ class ExperimentObserver:
             return
         native = self.run_dir / "native"
         skill0 = (native / "skills" / "skill_v0000.md").read_text(encoding="utf-8")
-        initial = self.events[0]["validation_accuracy"] if self.events else state["selection_cache"].get(_upstream_skill_hash(skill0), [None])[0]
+        initial_hash = _upstream_skill_hash(skill0)
+        initial = self.events[0]["validation_accuracy"] if self.events else state["selection_cache"].get(initial_hash, [None])[0]
         if initial is None:
             raise ValueError("Checkpoint lacks its baseline validation score")
-        self._baseline(skill0, initial)
+        initial_outcomes = state.get("validation_outcomes", {}).get(initial_hash, {})
+        self._baseline(skill0, initial, initial_outcomes.get("holdout_accuracies"))
         history = _read_native_history(self.run_dir)
         epochs = sorted({row["epoch"] for row in history})
         for epoch in epochs:
@@ -397,10 +426,13 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             if key not in bundles:
                 bundles[key] = load_dataset_bundle(dataset.name, seed, **dataset.loader_options())
             bundle = bundles[key]
-            selected_validation = validation_subset(bundle.validation, fraction, seed)
+            selected_validation, ensemble = _validation(config, bundle, fraction, seed)
             manifest = {**bundle.manifest(), "validation_size": len(selected_validation),
                         "selected_validation_ids": [example.id for example in selected_validation],
                         "selected_validation_hash": _stable_hash([example.id for example in selected_validation])}
+            if ensemble is not None:
+                manifest.update(validation_holdout_ids=[list(ids) for ids in ensemble.partitions],
+                                validation_required_votes=ensemble.required_votes)
             _save_immutable_json(run_dir / "manifest.json", manifest)
             _save_immutable_bytes(run_dir / "initial_skill.md", b"")
             plan = _read(run_dir / "training_plan.json")
@@ -425,7 +457,7 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
                 observer = ExperimentObserver(run_dir, adapter, backend, plot=plot)
                 try:
                     observer.reconcile(state)
-                    ReflACTTrainer(flat, adapter, observer=observer).train()
+                    ReflACTTrainer(flat, adapter, observer=observer, validation_ensemble=ensemble).train()
                 finally:
                     observer.close()
             reports.write_metrics(run_dir)
@@ -442,7 +474,8 @@ def estimate(config: SkillOptConfig, filters=None):
         bundle = bundles[key]
         n = min(config.train_examples, len(bundle.train))
         steps = math.ceil(n / (config.batch_size * config.accumulation))
-        validation_size = len(validation_subset(bundle.validation, fraction, seed))
+        selected_validation, ensemble = _validation(config, bundle, fraction, seed)
+        validation_size = len(selected_validation)
         run_dir = run_directory(config, model, dataset, seed, fraction)
         plan = _read(run_dir / "training_plan.json")
         target = plan.get("target_epochs", config.epochs)
@@ -450,6 +483,8 @@ def estimate(config: SkillOptConfig, filters=None):
         result.append({
             "model": model.name, "dataset": dataset.name, "seed": seed,
             "validation_fraction": fraction, "validation_size": validation_size,
+            **({"validation_holdout_sizes": [len(ids) for ids in ensemble.partitions],
+                "validation_required_votes": ensemble.required_votes} if ensemble is not None else {}),
             "test_size": len(bundle.test), "train_examples_per_epoch": n,
             "steps_per_epoch": steps, "target_epochs": target, "completed_epochs": completed,
             "target_predictions_per_epoch_before_test": n + steps * validation_size,

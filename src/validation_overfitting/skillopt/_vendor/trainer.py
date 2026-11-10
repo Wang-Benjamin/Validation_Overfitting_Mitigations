@@ -700,15 +700,17 @@ class ReflACTTrainer:
         Environment adapter instance.
     """
 
-    def __init__(self, cfg: dict, adapter: EnvAdapter, observer=None) -> None:
+    def __init__(self, cfg: dict, adapter: EnvAdapter, observer=None, validation_ensemble=None) -> None:
         self.cfg = cfg
         self.adapter = adapter
         self.observer = observer
+        self.validation_ensemble = validation_ensemble
 
     def train(self) -> dict:
         """Execute the full ReflACT training loop. Returns summary dict."""
         cfg = self.cfg
         adapter = self.adapter
+        ensemble = self.validation_ensemble
         def notify(event, **payload):
             if self.observer is not None:
                 self.observer(event, **payload)
@@ -1087,6 +1089,7 @@ class ReflACTTrainer:
                     "progress": dict(progress),
                     "step_buffer": list(step_buffer),
                     "selection_cache": dict(sel_cache),
+                    **({"validation_outcomes": validation_outcomes} if ensemble is not None else {}),
                     "scheduler_state": scheduler.state_dict(),
                     "current_skill_path": os.path.join(
                         out_root, "skills", f"skill_v{last_completed_step:04d}.md",
@@ -1102,6 +1105,7 @@ class ReflACTTrainer:
 
         # ── Selection cache ──────────────────────────────────────────────
         sel_cache: dict[str, tuple[float, float]] = dict((runtime_state or {}).get("selection_cache", {}))
+        validation_outcomes = dict((runtime_state or {}).get("validation_outcomes", {}))
         for rec in history:
             sh = rec.get("candidate_hash", "")
             if sh and rec.get("selection_hard") is not None:
@@ -1152,6 +1156,46 @@ class ReflACTTrainer:
                if slow_gate_with_selection
                else "force-accept (unconditional)")
         )
+
+        def _score_selection(skill_key, rollouts):
+            scores = compute_score(rollouts)
+            if ensemble is not None:
+                validation_outcomes[skill_key] = ensemble.score(rollouts)
+            sel_cache[skill_key] = scores
+            return scores
+
+        def _gate_candidate(candidate, candidate_hash, hard, soft, record):
+            if ensemble is None:
+                return evaluate_gate(
+                    candidate_skill=candidate,
+                    cand_hard=hard,
+                    current_skill=current_skill,
+                    current_score=current_score,
+                    best_skill=best_skill,
+                    best_score=best_score,
+                    best_step=best_step,
+                    global_step=global_step,
+                    cand_soft=soft,
+                    metric=gate_metric,
+                    mixed_weight=gate_mixed_weight,
+                    use_semantic_density=use_semantic_density,
+                    semantic_density_weight=semantic_density_weight,
+                    leading_words=leading_words,
+                )
+            comparison = ensemble.compare(
+                validation_outcomes[skill_hash(current_skill)],
+                validation_outcomes[candidate_hash],
+            )
+            record.update(comparison)
+            if comparison["improved_holdouts"] < ensemble.required_votes:
+                return GateResult(action="reject", current_skill=current_skill, current_score=current_score,
+                                  best_skill=best_skill, best_score=best_score, best_step=best_step)
+            if hard > best_score:
+                return GateResult(action="accept_new_best", current_skill=candidate, current_score=hard,
+                                  best_skill=candidate, best_score=hard, best_step=global_step)
+            return GateResult(action="accept", current_skill=candidate, current_score=hard,
+                              best_skill=best_skill, best_score=best_score, best_step=best_step)
+
         if current_score < 0:
             print(f"\n{'='*60}")
             print("  BASELINE — evaluate initial skill on Selection set (valid_seen)")
@@ -1165,7 +1209,7 @@ class ReflACTTrainer:
             baseline_dir = os.path.join(out_root, "selection_eval_baseline")
             notify("stage", name="baseline/validation")
             baseline_results = adapter.rollout(sel_env, skill_init, baseline_dir)
-            baseline_hard, baseline_soft = compute_score(baseline_results)
+            baseline_hard, baseline_soft = _score_selection(skill_hash(skill_init), baseline_results)
             current_score = select_gate_score(
                 baseline_hard, baseline_soft, gate_metric, gate_mixed_weight,
                 skill_content=skill_init,
@@ -1174,8 +1218,6 @@ class ReflACTTrainer:
                 leading_words=leading_words,
             )
             best_score = current_score
-            sh = skill_hash(skill_init)
-            sel_cache[sh] = (baseline_hard, baseline_soft)
             current_origin = "initial_skill"
             best_origin = "initial_skill"
             _persist_runtime_state(0)
@@ -1185,7 +1227,9 @@ class ReflACTTrainer:
                 f"gate[{gate_metric}]={current_score:.4f}"
             )
 
-        notify("baseline", skill=skill_init, validation_accuracy=current_score)
+        notify("baseline", skill=skill_init, validation_accuracy=current_score,
+               **({"holdout_accuracies": validation_outcomes[skill_hash(skill_init)]["holdout_accuracies"]}
+                  if ensemble is not None else {}))
 
         # ── Training loop ────────────────────────────────────────────────
         t_loop_start = time.time()
@@ -1621,28 +1665,12 @@ class ReflACTTrainer:
                     print(f"    [6/6 EVALUATE] selection items={sel_n}")
                     sel_eval_dir = os.path.join(step_dir, "selection_eval")
                     sel_results = adapter.rollout(sel_env, candidate_skill, sel_eval_dir)
-                    cand_hard, cand_soft = compute_score(sel_results)
-                    sel_cache[cand_hash] = (cand_hard, cand_soft)
+                    cand_hard, cand_soft = _score_selection(cand_hash, sel_results)
 
                 step_rec["selection_hard"] = cand_hard
                 step_rec["selection_soft"] = cand_soft
 
-                gate = evaluate_gate(
-                    candidate_skill=candidate_skill,
-                    cand_hard=cand_hard,
-                    current_skill=current_skill,
-                    current_score=current_score,
-                    best_skill=best_skill,
-                    best_score=best_score,
-                    best_step=best_step,
-                    global_step=global_step,
-                    cand_soft=cand_soft,
-                    metric=gate_metric,
-                    mixed_weight=gate_mixed_weight,
-                    use_semantic_density=use_semantic_density,
-                    semantic_density_weight=semantic_density_weight,
-                    leading_words=leading_words,
-                ) if use_gate else None
+                gate = _gate_candidate(candidate_skill, cand_hash, cand_hard, cand_soft, step_rec) if use_gate else None
                 cand_gate_score = select_gate_score(
                     cand_hard, cand_soft, gate_metric, gate_mixed_weight,
                     skill_content=candidate_skill,
@@ -1702,7 +1730,13 @@ class ReflACTTrainer:
                         f"mixed[w={gate_mixed_weight}]={cand_gate_score:.4f} "
                         f"(hard={cand_hard:.4f} soft={cand_soft:.4f})"
                     )
-                if gate.action == "accept_new_best":
+                if ensemble is not None and use_gate:
+                    print(
+                        f"    [6/6 EVALUATE] {gate.action.upper()} "
+                        f"{step_rec['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
+                        f"(need {ensemble.required_votes}); {score_label}"
+                    )
+                elif gate.action == "accept_new_best":
                     print(
                         f"    [6/6 EVALUATE] ACCEPT (new best) "
                         f"{score_label} > prev best {prev_best:.4f}"
@@ -2032,28 +2066,12 @@ class ReflACTTrainer:
                                 slow_eval_results = adapter.rollout(
                                     sel_env, slow_candidate, slow_eval_dir,
                                 )
-                                slow_sel_hard, slow_sel_soft = compute_score(
-                                    slow_eval_results
-                                )
-                                sel_cache[slow_candidate_hash] = (
-                                    slow_sel_hard, slow_sel_soft,
+                                slow_sel_hard, slow_sel_soft = _score_selection(
+                                    slow_candidate_hash, slow_eval_results,
                                 )
 
-                            slow_gate = evaluate_gate(
-                                candidate_skill=slow_candidate,
-                                cand_hard=slow_sel_hard,
-                                current_skill=current_skill,
-                                current_score=current_score,
-                                best_skill=best_skill,
-                                best_score=best_score,
-                                best_step=best_step,
-                                global_step=global_step,
-                                cand_soft=slow_sel_soft,
-                                metric=gate_metric,
-                                mixed_weight=gate_mixed_weight,
-                                use_semantic_density=use_semantic_density,
-                                semantic_density_weight=semantic_density_weight,
-                                leading_words=leading_words,
+                            slow_gate = _gate_candidate(
+                                slow_candidate, slow_candidate_hash, slow_sel_hard, slow_sel_soft, slow_result,
                             )
                             slow_result["selection_hard"] = slow_sel_hard
                             slow_result["selection_soft"] = slow_sel_soft
@@ -2071,6 +2089,13 @@ class ReflACTTrainer:
                                 )
                             if slow_gate.action == "accept_new_best":
                                 best_origin = current_origin
+                            if ensemble is not None:
+                                print(
+                                    f"    [slow gate] {slow_gate.action.upper()} "
+                                    f"{slow_result['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
+                                    f"(need {ensemble.required_votes}); hard={slow_sel_hard:.4f}"
+                                )
+                            elif slow_gate.action == "accept_new_best":
                                 print(
                                     f"    [slow gate] ACCEPT (new best) "
                                     f"hard={slow_sel_hard:.4f} > "

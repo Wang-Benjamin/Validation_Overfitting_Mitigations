@@ -44,7 +44,7 @@ def world(monkeypatch):
     state = SimpleNamespace(
         rollout_calls=[], completed_rollouts=[], reflections=[], slow_calls=[], meta_calls=[],
         fail_reflect_step=None, fail_test_event=None, zero_validation=False, preflights=0,
-        empty_reflect_steps=set(), test_correct=0,
+        empty_reflect_steps=set(), test_correct=0, validation_indices=None,
     )
 
     class FakeBackend:
@@ -83,8 +83,11 @@ def world(monkeypatch):
                 correct = 0
             if environment.split == "test":
                 correct = state.test_correct
+            correct_indices = (state.validation_indices(skill_content)
+                               if environment.split == "validation" and state.validation_indices
+                               else range(correct))
             results = [
-                {**item, "hard": int(index < correct), "soft": float(index < correct),
+                {**item, "hard": int(index in correct_indices), "soft": float(index in correct_indices),
                  "predicted_answer": "fixture", "fail_reason": "arithmetic: fixture error"}
                 for index, item in enumerate(environment)
             ]
@@ -204,6 +207,71 @@ def test_existing_initial_epochs_cannot_be_changed_or_shortened(world, tmp_path)
     # YAML epoch edits alone do not alter an existing saved target.
     assert _execute(replace(config, epochs=8), action="resume")["target_epochs"] == 2
     assert len(world.rollout_calls) == previous
+
+
+def test_multi_holdout_gate_and_regression_metrics_survive_resume(world, tmp_path):
+    config = _config(tmp_path, epochs=2, validation_holdouts=3)
+    baseline_correct = {2, 5, 8, 11, 14}
+
+    def validation_indices(skill):
+        if "SLOW_EPOCH_" in skill:
+            return {3, 6, 1, 4}
+        if "FAST_STEP_0002" in skill:
+            return {0, 1} | baseline_correct
+        if "FAST_STEP_0001" in skill:
+            return {0, 1}
+        return baseline_correct
+
+    world.validation_indices = validation_indices
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption):
+        _execute(config)
+    run_dir = _run_dir(config)
+    assert "holdouts_3" in run_dir.parts
+    manifest = _json(run_dir / "manifest.json")
+    holdouts = manifest["validation_holdout_ids"]
+    assert holdouts == [manifest["selected_validation_ids"][index::3] for index in range(3)]
+    assert sorted(map(len, holdouts)) == [21, 21, 22]
+    assert manifest["validation_required_votes"] == 2
+
+    result = _execute(config, action="resume")
+    rows = reports.event_rows(run_dir)
+    first, second, slow = [row for row in rows if row["record_type"] == "update"]
+    assert first["accepted"] and first["improved_holdouts"] == 2
+    assert first["validation_delta"] < 0
+    assert first["regression_rate"] == 1.0
+    assert not second["accepted"] and second["improved_holdouts"] == 1
+    assert second["candidate_validation_delta"] > 0
+    assert "regression_rate" not in second
+    assert slow["accepted"] and slow["improved_holdouts"] == 2
+    assert slow["regression_rate"] == 0.5
+    assert result["regression_numerator"] == 6 and result["regression_denominator"] == 7
+    assert result["regression_rate"] == pytest.approx(6 / 7)
+    assert result["final_validation_accuracy"] == 4 / 64
+    assert rows[-1]["cumulative_regression_rate"] == result["regression_rate"]
+    assert sum(call["split"] == "validation" for call in world.completed_rollouts) == 4
+    epoch_one_test = next(call for call in world.completed_rollouts if Path(call["path"]).name == "epoch_0001")
+    assert "FAST_STEP_0001" in epoch_one_test["skill"]
+    assert _execute(config, action="resume") == result
+
+
+def test_single_holdout_run_can_resume_from_pre_ensemble_settings(world, tmp_path):
+    from validation_overfitting.skillopt.migration import _PRE_HOLDOUT_IMPLEMENTATION, _PRE_HOLDOUT_TRAINER
+
+    config = _config(tmp_path, epochs=2)
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption):
+        _execute(config)
+    path = _run_dir(config) / "config.json"
+    settings = _json(path)
+    settings.update(implementation_sha256=_PRE_HOLDOUT_IMPLEMENTATION, trainer_sha256=_PRE_HOLDOUT_TRAINER)
+    original = json.dumps(settings)
+    path.write_text(original)
+
+    result = _execute(config, action="resume")
+    assert result["completed_epochs"] == 2
+    assert result["regression_rate"] is None
+    assert path.read_text() == original
 
 
 def test_one_epoch_initial_run_uses_minimum_budget_on_extension(world, tmp_path):
