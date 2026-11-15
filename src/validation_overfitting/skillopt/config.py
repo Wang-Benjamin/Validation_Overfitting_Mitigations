@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..config import DatasetConfig, ModelConfig, TRAIN_SAMPLING_MODES
+from .holdouts import HOLDOUT_STRATEGIES
 
 
 SKILLOPT_COMMIT = "1a44050fc53aa4938a7a3927b6cca550491bfe51"
@@ -88,6 +89,7 @@ class SkillOptConfig:
     solver_max_tokens: int | None = None
     optimizer_max_tokens: int | None = None
     validation_holdouts: int = 1
+    validation_holdout_strategy: str = "majority"
 
     def __post_init__(self) -> None:
         converted_models = tuple(
@@ -123,6 +125,10 @@ class SkillOptConfig:
             raise ValueError("lr_scheduler must be cosine or constant")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
+        if self.validation_holdout_strategy not in HOLDOUT_STRATEGIES:
+            raise ValueError(f"validation_holdout_strategy must be one of {HOLDOUT_STRATEGIES}")
+        if self.validation_holdout_strategy != "majority" and self.validation_holdouts < 2:
+            raise ValueError("majority_pooled requires at least two validation_holdouts")
         for name in ("use_slow_update", "use_meta_skill"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
@@ -159,6 +165,8 @@ class SkillOptConfig:
         settings = asdict(self)
         if self.validation_holdouts == 1:
             settings.pop("validation_holdouts")
+        if self.validation_holdout_strategy == "majority":
+            settings.pop("validation_holdout_strategy")
         return settings
 
 

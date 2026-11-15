@@ -255,6 +255,89 @@ def test_multi_holdout_gate_and_regression_metrics_survive_resume(world, tmp_pat
     assert _execute(config, action="resume") == result
 
 
+def test_pooled_holdout_gate_is_monotone_for_fast_and_slow_updates_after_resume(world, tmp_path):
+    config = _config(tmp_path, epochs=3, validation_holdouts=3,
+                     validation_holdout_strategy="majority_pooled")
+    baseline_correct = {2, 5, 8, 11, 14}
+
+    def validation_indices(skill):
+        if "SLOW_EPOCH_3" in skill:
+            return {0, 3, 6, 1, 4, 7} | (baseline_correct - {2})
+        if "SLOW_EPOCH_2" in skill:
+            return {3, 6, 1, 4}
+        if "FAST_STEP_0003" in skill:
+            return {0, 3, 1, 4} | baseline_correct
+        if "FAST_STEP_0002" in skill:
+            return {0, 1} | baseline_correct
+        if "FAST_STEP_0001" in skill:
+            return {0, 1}
+        return baseline_correct
+
+    world.validation_indices = validation_indices
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption):
+        _execute(config)
+    run_dir = _run_dir(config)
+    assert "holdouts_3_majority_pooled" in run_dir.parts
+    manifest = _json(run_dir / "manifest.json")
+    assert manifest["validation_holdout_strategy"] == "majority_pooled"
+    assert manifest["validation_holdout_stratify_by"] == ["category"]
+    assert _json(run_dir / "config.json")["protocol"].endswith("_stratified_majority_pooled_v1")
+    original_manifest = (run_dir / "manifest.json").read_bytes()
+
+    result = _execute(config, action="resume")
+    rows = reports.event_rows(run_dir)
+    first, second, slow_second, third, slow_third = [row for row in rows if row["record_type"] == "update"]
+    for rejected in (first, slow_second):
+        assert rejected["improved_holdouts"] == 2
+        assert rejected["candidate_validation_correct_delta"] == -3
+        assert not rejected["validation_gate_passed"] and not rejected["accepted"]
+        assert "regression_rate" not in rejected
+    for accepted in (second, third, slow_third):
+        assert accepted["improved_holdouts"] == 2
+        assert accepted["validation_gate_passed"] and accepted["accepted"]
+        assert accepted["validation_delta"] > 0
+    assert result["accepted_updates"] == 3
+    assert result["regression_numerator"] == 1 and result["regression_denominator"] == 21
+    assert result["regression_rate"] == pytest.approx(1 / 21)
+    assert slow_third["validation_wins"] == 2 and slow_third["regression_numerator"] == 1
+    assert result["final_validation_accuracy"] == 10 / 64
+    accuracies = [row["validation_accuracy"] for row in rows]
+    assert accuracies == sorted(accuracies)
+    assert (run_dir / "manifest.json").read_bytes() == original_manifest
+    assert sum(call["split"] == "validation" for call in world.completed_rollouts) == 6
+    calls = len(world.rollout_calls)
+    assert _execute(config, action="resume") == result
+    assert len(world.rollout_calls) == calls
+    extended = _execute(config, action="extend", additional_epochs=1)
+    assert extended["completed_epochs"] == 4
+    assert extended["final_validation_accuracy"] >= result["final_validation_accuracy"]
+
+
+def test_original_majority_run_resumes_with_its_existing_partitions(world, tmp_path):
+    from validation_overfitting.skillopt.migration import _PRE_POOLED_IMPLEMENTATION, _PRE_POOLED_TRAINER
+
+    config = _config(tmp_path, epochs=2, validation_holdouts=3)
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption):
+        _execute(config)
+    root = _run_dir(config)
+    path = root / "config.json"
+    settings = _json(path)
+    settings.update(implementation_sha256=_PRE_POOLED_IMPLEMENTATION, trainer_sha256=_PRE_POOLED_TRAINER)
+    original = json.dumps(settings)
+    path.write_text(original)
+    manifest = (root / "manifest.json").read_bytes()
+    assert _execute(config, action="resume")["completed_epochs"] == 2
+    assert path.read_text() == original
+    assert (root / "manifest.json").read_bytes() == manifest
+
+    pooled = replace(config, validation_holdout_strategy="majority_pooled")
+    assert _run_dir(pooled) != root
+    with pytest.raises(FileNotFoundError, match="No existing SkillOpt run"):
+        _execute(pooled, action="resume")
+
+
 def test_single_holdout_run_can_resume_from_pre_ensemble_settings(world, tmp_path):
     from validation_overfitting.skillopt.migration import _PRE_HOLDOUT_IMPLEMENTATION, _PRE_HOLDOUT_TRAINER
 

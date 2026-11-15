@@ -28,6 +28,9 @@ imported from that exact installed upstream revision.
 - Support an optional majority-of-holdouts gate for both fast and slow edits.
   Preserve per-item validation correctness in the checkpoint so repeat
   candidates and resumed runs can reuse it for paired regression measurement.
+- Allow the opt-in `majority_pooled` strategy to require a strict increase in
+  total validation correct answers alongside holdout agreement. Its fixed
+  stratified partitions and protocol are owned by the project integration.
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

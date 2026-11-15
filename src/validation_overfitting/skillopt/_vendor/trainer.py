@@ -1187,7 +1187,7 @@ class ReflACTTrainer:
                 validation_outcomes[candidate_hash],
             )
             record.update(comparison)
-            if comparison["improved_holdouts"] < ensemble.required_votes:
+            if not comparison["validation_gate_passed"]:
                 return GateResult(action="reject", current_skill=current_skill, current_score=current_score,
                                   best_skill=best_skill, best_score=best_score, best_step=best_step)
             if hard > best_score:
@@ -1735,6 +1735,8 @@ class ReflACTTrainer:
                         f"    [6/6 EVALUATE] {gate.action.upper()} "
                         f"{step_rec['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
                         f"(need {ensemble.required_votes}); {score_label}"
+                        + (f"; net correct={step_rec['candidate_validation_correct_delta']:+d}"
+                           if ensemble.strategy == "majority_pooled" else "")
                     )
                 elif gate.action == "accept_new_best":
                     print(
@@ -2094,6 +2096,8 @@ class ReflACTTrainer:
                                     f"    [slow gate] {slow_gate.action.upper()} "
                                     f"{slow_result['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
                                     f"(need {ensemble.required_votes}); hard={slow_sel_hard:.4f}"
+                                    + (f"; net correct={slow_result['candidate_validation_correct_delta']:+d}"
+                                       if ensemble.strategy == "majority_pooled" else "")
                                 )
                             elif slow_gate.action == "accept_new_best":
                                 print(

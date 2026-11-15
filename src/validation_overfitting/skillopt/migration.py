@@ -20,6 +20,9 @@ _RECOVERY_V2 = "error_aware_regeneration_v2_json_diagnostics"
 # Exact single-validation implementation before the opt-in holdout gate.
 _PRE_HOLDOUT_IMPLEMENTATION = "ca09926916edfade0d76bf87cc0e81906ecfe4ed88c264362a2e422587530f94"
 _PRE_HOLDOUT_TRAINER = "23f378c3b2277a419585041ffbf07c8bbcd6b0b6ccf8a1861d70737735984b82"
+# Exact majority-only implementation before the stratified pooled gate.
+_PRE_POOLED_IMPLEMENTATION = "7619782e96d808f72fdf1d349d227cc478d1e76fd0087f1ce040051a6d445d40"
+_PRE_POOLED_TRAINER = "e85b953376b9ee7fc0b5d0779100516b434a429a376583e51d55571b0c6db195"
 
 
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
@@ -36,7 +39,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
             or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION):
         return None
     original_trainer = existing.get("trainer_sha256")
-    if original_trainer not in {settings["trainer_sha256"], _PRE_HOLDOUT_TRAINER}:
+    if original_trainer not in {settings["trainer_sha256"], _PRE_HOLDOUT_TRAINER, _PRE_POOLED_TRAINER}:
         return None
     version = existing.get("optimizer_recovery_version")
     if version is None and "optimizer_recovery_version" not in existing:
@@ -95,12 +98,16 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
         "trainer_sha256": settings["trainer_sha256"],
     }
     record = run_dir / RECOVERY_RECORD
-    if original_trainer == _PRE_HOLDOUT_TRAINER and record.exists():
-        # The optional holdout gate leaves the single-set trajectory intact.
+    if record.exists():
+        # The optional gates preserve existing single-set recovery trajectories.
         saved = json.loads(record.read_text())
-        if isinstance(saved, dict) and saved.get("implementation_sha256") == _PRE_HOLDOUT_IMPLEMENTATION:
-            return {**adoption, "implementation_sha256": _PRE_HOLDOUT_IMPLEMENTATION,
-                    "trainer_sha256": _PRE_HOLDOUT_TRAINER}
+        known_sources = {
+            (_PRE_HOLDOUT_IMPLEMENTATION, _PRE_HOLDOUT_TRAINER),
+            (_PRE_POOLED_IMPLEMENTATION, _PRE_POOLED_TRAINER),
+        }
+        if isinstance(saved, dict) and (saved.get("implementation_sha256"), saved.get("trainer_sha256")) in known_sources:
+            return {**adoption, "implementation_sha256": saved["implementation_sha256"],
+                    "trainer_sha256": saved["trainer_sha256"]}
     return adoption
 
 
@@ -123,7 +130,12 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
         and existing == {**settings, "implementation_sha256": _PRE_HOLDOUT_IMPLEMENTATION,
                          "trainer_sha256": _PRE_HOLDOUT_TRAINER}
     )
-    if existing != settings and not single_set_pre_holdout:
+    majority_pre_pooled = (
+        settings.get("training", {}).get("validation_holdout_strategy", "majority") == "majority"
+        and existing == {**settings, "implementation_sha256": _PRE_POOLED_IMPLEMENTATION,
+                         "trainer_sha256": _PRE_POOLED_TRAINER}
+    )
+    if existing != settings and not single_set_pre_holdout and not majority_pre_pooled:
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD

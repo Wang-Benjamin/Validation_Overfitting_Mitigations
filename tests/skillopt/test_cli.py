@@ -35,7 +35,8 @@ def test_run_dispatch_preserves_initial_epoch_override(capsys):
         "skillopt", "run", "--config", "c.yaml", "--epochs", "8", "--model", "qwen",
         "--model", "llama", "--dataset", "harp", "--seed", "0", "--seed", "1",
         "--validation-fraction", "0.25", "--train-examples", "40", "--workers", "2",
-        "--solver-max-tokens", "1024", "--no-plots", "--skip-preflight",
+        "--solver-max-tokens", "1024", "--validation-holdouts", "3",
+        "--validation-holdout-strategy", "majority_pooled", "--no-plots", "--skip-preflight",
     ])
     sentinel = object()
     with (
@@ -52,6 +53,8 @@ def test_run_dispatch_preserves_initial_epoch_override(capsys):
     overrides = loader.call_args.kwargs["overrides"]
     assert overrides["train_examples"] == 40
     assert overrides["solver_max_tokens"] == 1024
+    assert overrides["validation_holdouts"] == 3
+    assert overrides["validation_holdout_strategy"] == "majority_pooled"
     assert "epochs" not in overrides
     assert '"completed_epochs": 8' in capsys.readouterr().out
 

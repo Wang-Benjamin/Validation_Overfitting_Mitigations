@@ -28,6 +28,7 @@ EVENT_COLUMNS = [
     "action", "previous_validation_accuracy", "candidate_validation_delta", "candidate_hash",
     "candidate_repeated", "validation_cache_hit", "generated_edit_count", "selected_edit_count",
     "holdout_accuracies", "previous_holdout_accuracies", "candidate_holdout_accuracies", "improved_holdouts",
+    "candidate_validation_correct_delta", "validation_gate_passed", "validation_wins",
     "regression_numerator", "regression_denominator", "regression_rate",
     "cumulative_regression_numerator", "cumulative_regression_denominator", "cumulative_regression_rate",
 ]
@@ -173,6 +174,8 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "validation_holdout_sizes": [len(ids) for ids in manifest["validation_holdout_ids"]]
             if "validation_holdout_ids" in manifest else None,
         "validation_required_votes": manifest.get("validation_required_votes"),
+        "validation_holdout_strategy": manifest.get("validation_holdout_strategy",
+            "majority" if "validation_holdout_ids" in manifest else None),
         "initial_epochs": plan.get("initial_epochs", config.get("initial_epochs", config.get("epochs"))),
         "target_epochs": target, "completed_epochs": completed,
         "status": "complete" if target is not None and completed >= target and not pending else "partial",

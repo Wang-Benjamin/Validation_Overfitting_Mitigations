@@ -209,7 +209,7 @@
 +                validation_outcomes[candidate_hash],
 +            )
 +            record.update(comparison)
-+            if comparison["improved_holdouts"] < ensemble.required_votes:
++            if not comparison["validation_gate_passed"]:
 +                return GateResult(action="reject", current_skill=current_skill, current_score=current_score,
 +                                  best_skill=best_skill, best_score=best_score, best_step=best_step)
 +            if hard > best_score:
@@ -360,7 +360,7 @@
                  cand_gate_score = select_gate_score(
                      cand_hard, cand_soft, gate_metric, gate_mixed_weight,
                      skill_content=candidate_skill,
-@@ -1655,7 +1730,13 @@
+@@ -1655,7 +1730,15 @@
                          f"mixed[w={gate_mixed_weight}]={cand_gate_score:.4f} "
                          f"(hard={cand_hard:.4f} soft={cand_soft:.4f})"
                      )
@@ -370,12 +370,14 @@
 +                        f"    [6/6 EVALUATE] {gate.action.upper()} "
 +                        f"{step_rec['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
 +                        f"(need {ensemble.required_votes}); {score_label}"
++                        + (f"; net correct={step_rec['candidate_validation_correct_delta']:+d}"
++                           if ensemble.strategy == "majority_pooled" else "")
 +                    )
 +                elif gate.action == "accept_new_best":
                      print(
                          f"    [6/6 EVALUATE] ACCEPT (new best) "
                          f"{score_label} > prev best {prev_best:.4f}"
-@@ -1744,6 +1825,7 @@
+@@ -1744,6 +1827,7 @@
                  history.append(step_rec)
                  _save_history(out_root, history)
                  _persist_runtime_state(global_step)
@@ -383,7 +385,7 @@
                  with open(os.path.join(step_dir, "step_record.json"), "w") as f:
                      json.dump(step_rec, f, indent=2, ensure_ascii=False)
  
-@@ -1760,11 +1842,14 @@
+@@ -1760,11 +1844,14 @@
                      f"evaluate={timing.get('evaluate_s',0)}s"
                  )
  
@@ -400,7 +402,7 @@
              if use_slow:
                  slow_dir = os.path.join(out_root, "slow_update", f"epoch_{epoch:02d}")
                  slow_done_path = os.path.join(slow_dir, "slow_result.json")
-@@ -1915,7 +2000,13 @@
+@@ -1915,7 +2002,13 @@
                      # 5. Extract previous slow update guidance for reflection
                      existing_guidance = extract_slow_update_field(current_skill)
  
@@ -415,7 +417,7 @@
                      slow_result = run_slow_update(
                          current_skill,
                          results_prev,
-@@ -1925,8 +2016,9 @@
+@@ -1925,8 +2018,9 @@
                          prev_slow_update_content=existing_guidance,
                          prev_rollout_dir=prev_rollout_dir,
                          curr_rollout_dir=curr_rollout_dir,
@@ -427,7 +429,7 @@
                      slow_time = round(time.time() - t_slow, 1)
  
                      if slow_result and slow_result.get("slow_update_content"):
-@@ -1974,28 +2066,12 @@
+@@ -1974,28 +2068,12 @@
                                  slow_eval_results = adapter.rollout(
                                      sel_env, slow_candidate, slow_eval_dir,
                                  )
@@ -461,7 +463,7 @@
                              )
                              slow_result["selection_hard"] = slow_sel_hard
                              slow_result["selection_soft"] = slow_sel_soft
-@@ -2013,6 +2089,13 @@
+@@ -2013,6 +2091,15 @@
                                  )
                              if slow_gate.action == "accept_new_best":
                                  best_origin = current_origin
@@ -470,12 +472,14 @@
 +                                    f"    [slow gate] {slow_gate.action.upper()} "
 +                                    f"{slow_result['improved_holdouts']}/{len(ensemble.partitions)} improved holdouts "
 +                                    f"(need {ensemble.required_votes}); hard={slow_sel_hard:.4f}"
++                                    + (f"; net correct={slow_result['candidate_validation_correct_delta']:+d}"
++                                       if ensemble.strategy == "majority_pooled" else "")
 +                                )
 +                            elif slow_gate.action == "accept_new_best":
                                  print(
                                      f"    [slow gate] ACCEPT (new best) "
                                      f"hard={slow_sel_hard:.4f} > "
-@@ -2082,6 +2165,14 @@
+@@ -2082,6 +2169,14 @@
                          f"\n  [SLOW UPDATE epoch {epoch} done] "
                          f"current={current_score:.4f} best={best_score:.4f}"
                      )
@@ -490,7 +494,7 @@
  
              # ── META SKILL (end of epoch, optimizer-side memory) ─────────
              use_meta_skill = cfg.get("use_meta_skill", False)
-@@ -2171,12 +2262,19 @@
+@@ -2171,12 +2266,19 @@
                          )
  
                      t_meta_skill = time.time()
@@ -511,7 +515,7 @@
                      meta_skill_time = round(time.time() - t_meta_skill, 1)
  
                      if meta_skill_result and meta_skill_result.get("meta_skill_content"):
-@@ -2195,6 +2293,10 @@
+@@ -2195,6 +2297,10 @@
  
                      with open(meta_skill_done_path, "w") as f:
                          json.dump(meta_skill_result, f, indent=2, ensure_ascii=False)
@@ -522,7 +526,7 @@
  
          # ── Save best skill ──────────────────────────────────────────────
          with open(os.path.join(out_root, "best_skill.md"), "w") as f:
-@@ -2533,3 +2635,4 @@
+@@ -2533,3 +2639,4 @@
              )
  
          return summary

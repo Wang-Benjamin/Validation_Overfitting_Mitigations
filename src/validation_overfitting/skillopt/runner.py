@@ -60,12 +60,16 @@ def run_directory(config, model, dataset, seed, fraction) -> Path:
     root = Path(config.output_dir) / _safe_token(dataset.name) / "skillopt" / _safe_token(model.name)
     if config.validation_holdouts > 1:
         root /= f"holdouts_{config.validation_holdouts}"
+        if config.validation_holdout_strategy != "majority":
+            root = root.with_name(root.name + "_" + config.validation_holdout_strategy)
     return root / f"val_{round(fraction * 10000):05d}" / f"seed_{seed}"
 
 
 def _validation(config, bundle, fraction, seed):
     selected = validation_subset(bundle.validation, fraction, seed)
-    ensemble = (HoldoutEnsemble([example.id for example in selected], config.validation_holdouts)
+    ensemble = (HoldoutEnsemble([example.id for example in selected], config.validation_holdouts,
+                               strategy=config.validation_holdout_strategy,
+                               strata=[example.category or "" for example in selected])
                 if config.validation_holdouts > 1 else None)
     return selected, ensemble
 
@@ -107,6 +111,8 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
     protocol = PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1)
     if config.validation_holdouts > 1:
         protocol += f"_multi_holdout_{config.validation_holdouts}"
+        if config.validation_holdout_strategy != "majority":
+            protocol += "_stratified_majority_pooled_v1"
     return {
         "engine": "skillopt", "protocol": protocol,
         "upstream_commit": UPSTREAM_COMMIT,
@@ -276,7 +282,8 @@ class ExperimentObserver:
             event["holdout_accuracies"] = (record["candidate_holdout_accuracies"] if accepted
                                            else previous["holdout_accuracies"])
             for field in ("candidate_holdout_accuracies", "previous_holdout_accuracies", "improved_holdouts",
-                          "regression_numerator", "regression_denominator", "regression_rate"):
+                          "candidate_validation_correct_delta", "validation_gate_passed",
+                          "validation_wins", "regression_numerator", "regression_denominator", "regression_rate"):
                 if field in record:
                     event[field] = record[field]
         self.events.append(event)
@@ -433,6 +440,9 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             if ensemble is not None:
                 manifest.update(validation_holdout_ids=[list(ids) for ids in ensemble.partitions],
                                 validation_required_votes=ensemble.required_votes)
+                if ensemble.strategy != "majority":
+                    manifest.update(validation_holdout_strategy=ensemble.strategy,
+                                    validation_holdout_stratify_by=list(bundle.metadata.get("stratify_by", ["category"])))
             _save_immutable_json(run_dir / "manifest.json", manifest)
             _save_immutable_bytes(run_dir / "initial_skill.md", b"")
             plan = _read(run_dir / "training_plan.json")
@@ -484,7 +494,8 @@ def estimate(config: SkillOptConfig, filters=None):
             "model": model.name, "dataset": dataset.name, "seed": seed,
             "validation_fraction": fraction, "validation_size": validation_size,
             **({"validation_holdout_sizes": [len(ids) for ids in ensemble.partitions],
-                "validation_required_votes": ensemble.required_votes} if ensemble is not None else {}),
+                "validation_required_votes": ensemble.required_votes,
+                "validation_holdout_strategy": ensemble.strategy} if ensemble is not None else {}),
             "test_size": len(bundle.test), "train_examples_per_epoch": n,
             "steps_per_epoch": steps, "target_epochs": target, "completed_epochs": completed,
             "target_predictions_per_epoch_before_test": n + steps * validation_size,

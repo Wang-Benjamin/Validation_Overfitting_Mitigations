@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from .config import load_config
+from .holdouts import HOLDOUT_STRATEGIES
 
 
 _OVERRIDES = (
@@ -14,7 +15,7 @@ _OVERRIDES = (
     "merge_batch_size", "workers", "analyst_workers", "solver_temperature",
     "optimizer_temperature", "solver_max_tokens", "optimizer_max_tokens", "learning_rate",
     "min_learning_rate", "lr_scheduler", "slow_update_samples", "use_slow_update",
-    "use_meta_skill", "output_dir", "validation_holdouts",
+    "use_meta_skill", "output_dir", "validation_holdouts", "validation_holdout_strategy",
 )
 
 
@@ -90,6 +91,8 @@ def _add_overrides(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output-dir", default=None, help="Override the result root")
     parser.add_argument("--validation-holdouts", type=_positive, default=None,
                         help="Partition selected validation items and require a strict majority of improvements")
+    parser.add_argument("--validation-holdout-strategy", choices=HOLDOUT_STRATEGIES, default=None,
+                        help="majority_pooled uses stratified holdouts and also requires pooled accuracy to improve")
     parser.add_argument("--slow-updates", dest="use_slow_update", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--meta-skill", dest="use_meta_skill", action=argparse.BooleanOptionalAction, default=None)
 

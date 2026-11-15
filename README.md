@@ -297,28 +297,44 @@ scoring and skill-aware appendix extensions are disabled.
 
 ```bash
 bash scripts/server/skillopt.sh run --model qwen --dataset harp \
-  --validation-fraction 1.0 --validation-holdouts 3
+  --validation-fraction 1.0 --validation-holdouts 3 \
+  --validation-holdout-strategy majority_pooled --epochs 20
 ```
 
 This uses Qwen3-4B and all 765 validation items from the existing 70/15/15
-split. For each seed, the run partitions the seeded validation order into
-three disjoint holdouts of 255 items and records their IDs in `manifest.json`.
-Both fast and slow candidates must strictly improve over the current skill
-on at least two holdouts. A tie casts no vote. Overall validation accuracy
-is still computed across all 765 items, so it can decrease after an acceptance.
-Test accuracy is measured on the retained skill at the usual epoch boundaries.
+split. For each seed, `majority_pooled` creates three disjoint holdouts of 255
+items, stratified by difficulty and subject, and records their IDs in
+`manifest.json`. Categories and overall sizes are balanced to within one
+example while preserving the seeded order within each category.
 
-The run uses the configured epochs, seeds, and optimizer settings. Outputs
-go under `results_v7/harp/skillopt/qwen/holdouts_3/val_10000/`. Use the same
-flags with `estimate`, `status`, `resume`, and `extend`.
+Both fast and slow candidates must strictly improve over the current skill
+on at least two holdouts and solve more examples across all 765 validation
+items combined. Ties contribute zero votes and pooled ties are rejected.
+The pooled comparison uses integer correct-answer counts, including when
+holdout sizes differ. The retained validation score increases after each
+accepted update and stays flat after rejection. Cached per-item correctness
+is reused on resume and for repeated skills. Generalization remains an
+experimental outcome measured on the test split at the usual epoch boundaries.
+
+The example sets an initial target of 20 epochs. Outputs go under
+`results_v7/harp/skillopt/qwen/holdouts_3_majority_pooled/val_10000/`.
+Use the same selection and strategy flags with `estimate`, `status`,
+`resume`, and `extend`. The new strategy has its own protocol identifier.
+
+The original `majority` strategy remains the default when the strategy flag
+is omitted. Its two-of-three vote can accept a lower pooled score. Its runs
+continue to use `holdouts_3/val_10000/` and their original partitions.
 
 For each accepted update, `metrics/steps.csv` records the fraction of validation
 items solved by the incumbent that the candidate now misses. The rate is zero
 when the incumbent solved no items. [SAGE, Eq. 7](https://arxiv.org/html/2609.36043v1#S3.SS2)
 
-The cumulative rate in `metrics/epochs.csv`
-and `metrics/run_summary.json` pools the numerator and denominator across
-accepted updates and is blank until the first acceptance.
+Step records also include `validation_wins`, the newly solved item count,
+`candidate_validation_correct_delta`, the pooled change in correct items for
+the new strategy, and `validation_gate_passed`, the final gate decision.
+The cumulative regression rate in `metrics/epochs.csv` and
+`metrics/run_summary.json` pools the numerator and denominator across accepted
+updates and is blank until the first acceptance.
 
 ## Results, recovery, and plotting
 

@@ -48,6 +48,7 @@ def test_defaults_and_existing_model_compatibility():
     ("validation_fractions", [0.25, 0.25]), ("use_slow_update", "yes"),
     ("use_meta_skill", 1), ("solver_temperature", float("inf")),
     ("optimizer_temperature", -1), ("solver_max_tokens", False), ("output_dir", ""),
+    ("validation_holdout_strategy", "unknown"), ("validation_holdout_strategy", "majority_pooled"),
 ])
 def test_invalid_settings(field, value):
     with pytest.raises(ValueError):
@@ -99,3 +100,9 @@ def test_public_config_contains_environment_names_not_values():
         result = replace(config(), models=(model,)).public_dict()
     assert result["models"][0]["api_key_env"] == "FIXTURE_KEY"
     assert "secret-value" not in str(result)
+
+
+def test_pooled_strategy_is_serialized_and_defaults_preserve_legacy_settings():
+    assert "validation_holdout_strategy" not in config(validation_holdouts=3).public_dict()
+    result = config(validation_holdouts=3, validation_holdout_strategy="majority_pooled")
+    assert result.public_dict()["validation_holdout_strategy"] == "majority_pooled"
