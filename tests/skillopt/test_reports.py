@@ -272,3 +272,25 @@ def test_all_three_recovery_versions_remain_visible(tmp_path):
     assert len(summary["optimizer_recovery_history"]) == 3
     assert "continued_after_step_27" in summary["protocol"]
     assert summary["protocol"].endswith("continued_after_step_28")
+
+
+def test_completion_recovery_continuations_are_distinct_and_visible_in_audit(tmp_path):
+    from validation_overfitting.skillopt.audit import audit_path
+    from validation_overfitting.skillopt.recovery import COMPLETION_RECOVERY_RECORD, COMPLETION_RECOVERY_VERSION
+    protocols = []
+    for seed, mode in enumerate(("historical", "from_start", "continued")):
+        run = make_run(tmp_path, seed=seed, epoch_end=True)
+        settings = json.loads((run / "config.json").read_text())
+        if mode == "from_start":
+            settings["optimizer_completion_recovery_version"] = COMPLETION_RECOVERY_VERSION
+        if mode == "continued":
+            (run / COMPLETION_RECOVERY_RECORD).write_text(json.dumps({
+                "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
+                "adopted_after_step": 30, "adopted_after_epoch": 5,
+            }))
+        (run / "config.json").write_text(json.dumps(settings))
+        summary = run_summary(run)
+        assert summary["optimizer_completion_recovery_mode"] == (None if mode == "historical" else mode)
+        assert audit_path(run)["effective_protocol"] == summary["protocol"]
+        protocols.append(summary["protocol"])
+    assert len(set(protocols)) == 3

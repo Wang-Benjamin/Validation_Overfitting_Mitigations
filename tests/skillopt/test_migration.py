@@ -125,3 +125,38 @@ def test_v1_policy_update_checks_known_source_and_preserves_all_original_records
         with pytest.raises(ValueError, match="recovery settings differ"):
             prepare_run(tmp_path, settings())
         assert snapshot(tmp_path) == before
+
+
+def test_completion_recovery_adoption_preserves_pooled_run_and_records_checkpoint_position(tmp_path):
+    from validation_overfitting.skillopt.migration import _PRE_COMPLETION_IMPLEMENTATION, _PRE_COMPLETION_TRAINER
+    from validation_overfitting.skillopt.recovery import COMPLETION_RECOVERY_RECORD, COMPLETION_RECOVERY_VERSION
+    current = {
+        **settings(), "protocol": "harp_skillopt_v3_text_integrity_multi_holdout_3_stratified_majority_pooled_v1",
+        "trainer_sha256": _PRE_COMPLETION_TRAINER,
+        "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
+        "model_config": {"optimizer_max_tokens": 4096},
+    }
+    saved = {**current, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION}
+    saved.pop("optimizer_completion_recovery_version")
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    pointer = tmp_path / "native" / "checkpoints" / "latest.json"
+    pointer.parent.mkdir(parents=True)
+    payload = json.dumps({"state": {"last_completed_step": 30, "progress": {"completed_epochs": 5}}}).encode()
+    (pointer.parent / "generation.json").write_bytes(payload)
+    pointer.write_text(json.dumps({"path": "checkpoints/generation.json", "sha256": hashlib.sha256(payload).hexdigest()}))
+
+    before = snapshot(tmp_path)
+    check_run_settings(tmp_path, current)
+    assert snapshot(tmp_path) == before
+    prepare_run(tmp_path, current)
+    after = snapshot(tmp_path)
+    assert {key: value for key, value in after.items() if key != COMPLETION_RECOVERY_RECORD} == before
+    record = json.loads(after[COMPLETION_RECOVERY_RECORD])
+    assert record["adopted_after_step"] == 30 and record["adopted_after_epoch"] == 5
+    assert record["previous_implementation_sha256"] == _PRE_COMPLETION_IMPLEMENTATION
+    prepare_run(tmp_path, current)
+    assert snapshot(tmp_path) == after
+    for change in ({"implementation_sha256": "unknown-code"}, {"model_config": {"optimizer_max_tokens": 8192}}):
+        with pytest.raises(ValueError):
+            check_run_settings(tmp_path, {**current, **change})
+        assert snapshot(tmp_path) == after

@@ -22,7 +22,7 @@ from validation_overfitting.skillopt.recovery import RECOVERY_MARKER
 
 
 @pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
-@pytest.mark.parametrize("inject_corruption", [False, True, "until_resume", "missing_quote_until_resume"])
+@pytest.mark.parametrize("inject_corruption", [False, True, "until_resume", "missing_quote_until_resume", "slow_length_until_resume"])
 @pytest.mark.parametrize("dataset", ["harp", "math"])
 def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model, inject_corruption, dataset):
     secret = "fixture-secret-must-never-enter-artifacts"
@@ -41,7 +41,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     bundle = DatasetBundle(dataset, examples("train"), examples("validation"), examples("test"), "fixture", 0)
     monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
     requests = []
-    blocked = inject_corruption in {"until_resume", "missing_quote_until_resume"}
+    blocked = inject_corruption in {"until_resume", "missing_quote_until_resume", "slow_length_until_resume"}
 
     class Counter:
         source = "fake_endpoint"
@@ -57,6 +57,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     def completion(role, **request):
         requests.append((role, request))
         user = request["messages"][-1]["content"]
+        finish_reason = "stop"
         if role == "optimizer":
             if '"ready": true' in user:
                 content = '{"ready": true}'
@@ -70,7 +71,11 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
                     "slow_update_content": "CHECK: preserve successful arithmetic checks.",
                     "meta_skill_content": "Preserve checks that improved training trajectories.",
                 })
-                if inject_corruption and (blocked or "structured_outputs" not in request.get("extra_body", {})):
+                if inject_corruption == "slow_length_until_resume":
+                    if blocked and "## Previous Slow Update Guidance" in user:
+                        content = '{"reasoning":"' + "Long analysis. " * 500
+                        finish_reason = "length"
+                elif inject_corruption and (blocked or "structured_outputs" not in request.get("extra_body", {})):
                     if inject_corruption == "missing_quote_until_resume":
                         content = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
                     else:
@@ -81,7 +86,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
             system = request["messages"][0]["content"]
             right, wrong = (r"\boxed{A}", r"\boxed{B}") if dataset == "harp" else (r"\boxed{1}", r"\boxed{2}")
             content = right if "CHECK:" in system and not user.startswith("test") else wrong
-        raw = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        raw = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish_reason}],
                "usage": {"prompt_tokens": 20, "completion_tokens": 20, "total_tokens": 40}}
         return SimpleNamespace(model_dump=lambda **kwargs: raw)
 
@@ -99,14 +104,28 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         slow_update_samples=2, output_dir=str(tmp_path),
     )
     if blocked:
-        expected = "Invalid optimizer JSON" if inject_corruption == "missing_quote_until_resume" else "U\\+0008"
+        expected = ("finish_reason='length'" if inject_corruption == "slow_length_until_resume" else
+                    "Invalid optimizer JSON" if inject_corruption == "missing_quote_until_resume" else "U\\+0008")
         with pytest.raises(OptimizerResponseError, match=expected):
             runner.execute(config, plot=False)
+        original_config = None
+        if inject_corruption == "slow_length_until_resume":
+            from validation_overfitting.skillopt.migration import _PRE_COMPLETION_IMPLEMENTATION
+            path = next(tmp_path.glob("**/config.json"))
+            saved = json.loads(path.read_text())
+            saved.pop("optimizer_completion_recovery_version")
+            saved["implementation_sha256"] = _PRE_COMPLETION_IMPLEMENTATION
+            path.write_text(json.dumps(saved))
+            original_config = path.read_bytes()
         blocked = False
         before_resume = len(requests)
         summary = runner.execute(config, action="resume", plot=False)[0]
         corrected = [request for role, request in requests[before_resume:] if role == "optimizer"]
         assert RECOVERY_MARKER in json.dumps(corrected[0]["messages"])
+        if original_config is not None:
+            assert path.read_bytes() == original_config
+            assert summary["optimizer_completion_recovery_mode"] == "continued"
+            assert "within 4096 output tokens" in corrected[0]["messages"][0]["content"]
     else:
         summary = runner.execute(config, plot=False)[0]
     assert summary["completed_epochs"] == 2
@@ -144,7 +163,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     extended = runner.execute(config, action="extend", additional_epochs=1, plot=False)[0]
     assert extended["completed_epochs"] == extended["target_epochs"] == 3
     assert len(test_requests()) == 2 * len(bundle.test)  # Epochs two and three reuse test accuracy.
-    if inject_corruption:
+    if inject_corruption and inject_corruption != "slow_length_until_resume":
         invalid = [json.loads(path.read_text()) for path in tmp_path.glob("**/calls/invalid/**/*.json")]
         assert {row["stage"] for row in invalid} >= {"analyst", "merge", "ranking", "slow_update", "meta_skill"}
         if inject_corruption == "missing_quote_until_resume":

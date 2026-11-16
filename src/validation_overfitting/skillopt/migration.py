@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 
 from ..utils.io import _save_immutable_json
-from .recovery import LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD
+from .recovery import (
+    COMPLETION_RECOVERY_RECORD, COMPLETION_RECOVERY_VERSION,
+    LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD,
+)
 
 
 # Exact pre-recovery implementation shipped with harp_skillopt_v3_text_integrity.
@@ -23,6 +26,8 @@ _PRE_HOLDOUT_TRAINER = "23f378c3b2277a419585041ffbf07c8bbcd6b0b6ccf8a1861d707377
 # Exact majority-only implementation before the stratified pooled gate.
 _PRE_POOLED_IMPLEMENTATION = "7619782e96d808f72fdf1d349d227cc478d1e76fd0087f1ce040051a6d445d40"
 _PRE_POOLED_TRAINER = "e85b953376b9ee7fc0b5d0779100516b434a429a376583e51d55571b0c6db195"
+_PRE_COMPLETION_IMPLEMENTATION = "7b1cc7219afad1df616577f5417b065e1a430d6de5fde8d138daa7755fd689ed"
+_PRE_COMPLETION_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535e747cfb7594"
 
 
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
@@ -34,12 +39,26 @@ def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
         raise ValueError(f"Existing SkillOpt recovery settings differ: {run_dir}; use a new output_dir")
 
 
+def _completion_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
+    if ("optimizer_completion_recovery_version" in existing
+            or settings.get("optimizer_completion_recovery_version") != COMPLETION_RECOVERY_VERSION):
+        return None
+    return {
+        "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
+        "original_config_sha256": hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest(),
+        "previous_implementation_sha256": existing.get("implementation_sha256"),
+        "implementation_sha256": settings["implementation_sha256"],
+        "trainer_sha256": settings["trainer_sha256"],
+    }
+
+
 def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
     if (existing.get("protocol") != "harp_skillopt_v3_text_integrity"
             or settings.get("optimizer_recovery_version") != OPTIMIZER_RECOVERY_VERSION):
         return None
     original_trainer = existing.get("trainer_sha256")
-    if original_trainer not in {settings["trainer_sha256"], _PRE_HOLDOUT_TRAINER, _PRE_POOLED_TRAINER}:
+    if original_trainer not in {settings["trainer_sha256"], _PRE_HOLDOUT_TRAINER,
+                                _PRE_POOLED_TRAINER, _PRE_COMPLETION_TRAINER}:
         return None
     version = existing.get("optimizer_recovery_version")
     if version is None and "optimizer_recovery_version" not in existing:
@@ -104,6 +123,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
         known_sources = {
             (_PRE_HOLDOUT_IMPLEMENTATION, _PRE_HOLDOUT_TRAINER),
             (_PRE_POOLED_IMPLEMENTATION, _PRE_POOLED_TRAINER),
+            (_PRE_COMPLETION_IMPLEMENTATION, _PRE_COMPLETION_TRAINER),
         }
         if isinstance(saved, dict) and (saved.get("implementation_sha256"), saved.get("trainer_sha256")) in known_sources:
             return {**adoption, "implementation_sha256": saved["implementation_sha256"],
@@ -125,6 +145,15 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
             f"{settings['protocol']!r}. Preserve {run_dir} and start a fresh run in results_v7 "
             "or another new output root. Legacy runs remain available for audit and plotting."
         )
+    completion_adoption = _completion_adoption(run_dir, existing, settings)
+    completion_record = run_dir / COMPLETION_RECOVERY_RECORD
+    if completion_adoption is not None:
+        if completion_record.exists():
+            _validate_adoption(json.loads(completion_record.read_text()), completion_adoption, run_dir)
+        settings = dict(settings)
+        settings.pop("optimizer_completion_recovery_version")
+    elif completion_record.exists():
+        raise ValueError(f"Unexpected SkillOpt completion recovery record: {run_dir}")
     single_set_pre_holdout = (
         settings.get("training", {}).get("validation_holdouts", 1) == 1
         and existing == {**settings, "implementation_sha256": _PRE_HOLDOUT_IMPLEMENTATION,
@@ -135,7 +164,11 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
         and existing == {**settings, "implementation_sha256": _PRE_POOLED_IMPLEMENTATION,
                          "trainer_sha256": _PRE_POOLED_TRAINER}
     )
-    if existing != settings and not single_set_pre_holdout and not majority_pre_pooled:
+    pre_completion = (
+        settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER
+        and existing == {**settings, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION}
+    )
+    if existing != settings and not single_set_pre_holdout and not majority_pre_pooled and not pre_completion:
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD
@@ -153,9 +186,18 @@ def prepare_run(run_dir: Path, settings: dict):
     path = run_dir / "config.json"
     if path.exists():
         existing = json.loads(path.read_text())
-        adoption = _recovery_adoption(run_dir, existing, settings)
-        if adoption is not None:
-            record = run_dir / RECOVERY_RECORD
+        completion_adoption = _completion_adoption(run_dir, existing, settings)
+        previous_settings = dict(settings)
+        if completion_adoption is not None:
+            previous_settings.pop("optimizer_completion_recovery_version")
+        adoptions = (
+            (RECOVERY_RECORD, _recovery_adoption(run_dir, existing, previous_settings)),
+            (COMPLETION_RECOVERY_RECORD, completion_adoption),
+        )
+        for name, adoption in adoptions:
+            if adoption is None:
+                continue
+            record = run_dir / name
             if not record.exists():
                 # Read the durable generation without restoring/mutating it.
                 pointer = run_dir / "native" / "checkpoints" / "latest.json"
@@ -175,7 +217,8 @@ def prepare_run(run_dir: Path, settings: dict):
                 }
                 _validate_adoption(saved, adoption, run_dir)
                 _save_immutable_json(record, saved)
-                print(f"  [optimizer recovery] enabled {OPTIMIZER_RECOVERY_VERSION} after "
+                version = adoption.get("optimizer_completion_recovery_version", OPTIMIZER_RECOVERY_VERSION)
+                print(f"  [optimizer recovery] enabled {version} after "
                       f"step {state.get('last_completed_step', 0)}; original settings preserved in {path}", flush=True)
         return
     _save_immutable_json(run_dir / "config.json", settings)

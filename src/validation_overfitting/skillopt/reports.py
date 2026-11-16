@@ -16,7 +16,7 @@ from typing import Any, Mapping, Sequence
 from ..evaluation.metrics import false_acceptance_rate, mean_std, validation_test_gain_gap
 from ..utils.hashing import _file_slug
 from ..utils.io import _atomic_write, _json_bytes, _load_jsonl
-from .recovery import LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, RECOVERY_RECORD, protocol_metadata
+from .recovery import COMPLETION_RECOVERY_RECORD, LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, RECOVERY_RECORD, protocol_metadata
 
 
 EVENT_COLUMNS = [
@@ -167,7 +167,8 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "engine": "skillopt", "dataset": config.get("dataset", manifest.get("dataset", "harp")),
         **protocol_metadata(config, _json(run_dir / RECOVERY_RECORD) or None,
                             _json(run_dir / LEGACY_RECOVERY_RECORD) or None,
-                            _json(run_dir / PREVIOUS_RECOVERY_RECORD) or None),
+                            _json(run_dir / PREVIOUS_RECOVERY_RECORD) or None,
+                            _json(run_dir / COMPLETION_RECOVERY_RECORD) or None),
         "model": config.get("model"), "seed": config.get("seed"),
         "validation_fraction": config.get("validation_fraction"),
         "validation_size": baseline.get("validation_size", manifest.get("validation_size")),

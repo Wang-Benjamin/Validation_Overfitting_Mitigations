@@ -458,3 +458,75 @@ def test_endpoint_rejecting_constraints_fails_once_without_unconstrained_fallbac
                             "preflight_optimizer_grammar", role="optimizer")
     assert len(requests) == 1
     assert "structured_outputs" in requests[0]["extra_body"]
+
+
+@pytest.mark.parametrize("stage,field", [
+    ("slow_update", "slow_update_content"), ("meta_skill", "meta_skill_content"),
+])
+def test_length_recovery_bounds_guidance_and_reuses_successful_response(tmp_path, stage, field):
+    from validation_overfitting.skillopt.recovery import COMPLETION_RECOVERY_VERSION
+    value, _ = backend(tmp_path, optimizer_max_tokens=4096, context_window=20000)
+    requests = []
+
+    def create(**request):
+        requests.append(request)
+        shortened = "within 4096 output tokens" in request["messages"][0]["content"]
+        content = json.dumps({field: r"Check domain constraints before using \boxed{1}."}) if shortened else '{"reasoning":"' + "x" * 4096
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"content": content}, "finish_reason": "stop" if shortened else "length"}],
+            "usage": {"completion_tokens": 30 if shortened else 4096},
+        })
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    messages = [{"role": "system", "content": "You have no length limit."},
+                {"role": "user", "content": "All paired training evidence."}]
+    result = value.chat_messages(messages, 16384, 1, stage, role="optimizer")
+    assert len(requests) == 2 and all(request["max_tokens"] == 4096 for request in requests)
+    assert requests[1]["messages"][-1] == messages[-1]
+    assert f'only the required "{field}" string' in requests[1]["messages"][0]["content"]
+    assert "grammar" in requests[1]["extra_body"]["structured_outputs"]
+    assert json.loads(result[0])[field] == r"Check domain constraints before using \boxed{1}."
+    cached = json.loads(next((tmp_path / "calls").glob("??/*.json")).read_text())
+    assert cached["optimizer_completion_recovery_version"] == COMPLETION_RECOVERY_VERSION
+    value.check_errors()
+    assert value.chat_messages(messages, 16384, 1, stage, role="optimizer") == result
+    assert len(requests) == 2
+
+
+def test_length_recovery_stays_bounded_after_a_json_failure(tmp_path):
+    value, _ = backend(tmp_path, api_retries=2)
+    requests = []
+    responses = [('{"reasoning":"cut off', "length"), ('{"slow_update_content": unquoted}', "stop"),
+                 ('{"slow_update_content": "Check signs."}', "stop")]
+
+    def create(**request):
+        requests.append(request)
+        content, reason = responses.pop(0)
+        return SimpleNamespace(model_dump=lambda **_: {
+            "choices": [{"message": {"content": content}, "finish_reason": reason}], "usage": {},
+        })
+
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    value.chat_messages([{"role": "user", "content": "Evidence"}], 16384, 1, "slow_update", role="optimizer")
+    assert len(requests) == 3
+    for request in requests[1:]:
+        assert "within 200 output tokens" in request["messages"][0]["content"]
+    assert "json_issue" in requests[-1]["messages"][0]["content"]
+    value.check_errors()
+
+
+def test_resume_uses_budget_feedback_from_legacy_truncation_archive(tmp_path):
+    failed, _ = backend(tmp_path, content='{"reasoning":"unfinished', finish_reason="length", api_retries=0)
+    messages = [{"role": "user", "content": "Original evidence"}]
+    with pytest.raises(OptimizerResponseError):
+        failed.chat_messages(messages, 16384, 1, "slow_update", role="optimizer")
+    archive = next((tmp_path / "calls" / "invalid").rglob("*.json"))
+    original_archive = archive.read_bytes()
+
+    resumed, requests = backend(tmp_path, content='{"slow_update_content": "Check signs."}')
+    resumed.chat_messages(messages, 16384, 1, "slow_update", role="optimizer")
+    assert len(requests) == 1
+    assert "within 200 output tokens" in requests[0]["messages"][0]["content"]
+    assert requests[0]["messages"][-1] == messages[0]
+    assert archive.read_bytes() == original_archive
+    resumed.check_errors()

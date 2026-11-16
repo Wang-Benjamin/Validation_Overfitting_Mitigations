@@ -56,3 +56,24 @@ def test_json_failure_far_beyond_prefix_still_gets_focused_error_excerpt():
     assert "broken-quote-here" in system
     assert '"excerpt_truncated": true' in system
     assert len(system) < 5000
+
+
+def test_truncation_regenerates_bounded_guidance_without_dropping_training_evidence():
+    original = [{"role": "system", "content": "Write guidance; you have no length limit."},
+                {"role": "user", "content": "Both skills and all 20 paired training examples."}]
+    invalid = {
+        "stage": "slow_update", "validation_error": "Incomplete optimizer output",
+        "request": {"max_tokens": 4096}, "finish_reason": "length",
+        "response": {"choices": [{"message": {"content": '{"reasoning":"' + "x" * 10000}}]},
+    }
+    messages = correction_messages(original, invalid, max_tokens=1024)
+    assert messages[-1] == original[-1]
+    system = messages[0]["content"]
+    assert "within 1024 output tokens" in system
+    assert 'only the required "slow_update_content" string' in system
+    assert "128 words" in system and "Omit the optional reasoning" in system
+    assert "overrides" in system
+    assert "json_issue" not in system
+    assert correction_messages(messages, invalid, max_tokens=1024) == messages
+    repeated = correction_messages(original, {**invalid, "optimizer_attempt": 2}, max_tokens=1024)
+    assert "42 words" in repeated[0]["content"]

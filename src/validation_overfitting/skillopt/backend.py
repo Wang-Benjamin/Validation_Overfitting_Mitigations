@@ -21,7 +21,7 @@ from typing import Any, Iterator
 
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ChatTokenCounter, ContextBudgetError, OptimizerResponseError, ensure_budget
-from .recovery import OPTIMIZER_RECOVERY_VERSION, correction_messages
+from .recovery import COMPLETION_RECOVERY_VERSION, OPTIMIZER_RECOVERY_VERSION, correction_messages
 from .structured import GRAMMAR_VERSION, constrained_extra_body
 from .text_integrity import OptimizerJSONError, parse_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
@@ -125,7 +125,8 @@ class CachedBackend:
     def _correction_request(self, request: dict, invalid: dict, *, tools: Any = None) -> tuple[dict, int]:
         """Fit feedback without dropping original evidence or overflowing context."""
         for detail_chars in (768, 256, 0):
-            messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars)
+            messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars,
+                                           max_tokens=request["max_tokens"])
             try:
                 tokens = self.ensure_budget(messages, request["max_tokens"], tools=tools)
             except ContextBudgetError:
@@ -141,7 +142,10 @@ class CachedBackend:
                 "the original evidence. Increase context_window or reduce evidence batches; "
                 "the invalid response is archived and the checkpoint remains resumable."
             )
-        return {**request, "messages": messages, "max_tokens": min(request["max_tokens"], available)}, tokens
+        max_tokens = min(request["max_tokens"], available)
+        messages = correction_messages(request["messages"], invalid, detail_chars=0, max_tokens=max_tokens)
+        tokens = self.ensure_budget(messages, max_tokens, tools=tools)
+        return {**request, "messages": messages, "max_tokens": max_tokens}, tokens
 
     def _chat_messages(self, messages: list[dict[str, Any]], max_completion_tokens: int,
                       retries: int, stage: str, *, role: str,
@@ -231,7 +235,8 @@ class CachedBackend:
                         actual_request["extra_body"] = constrained_extra_body(actual_request.get("extra_body"))
                         print(f"  [optimizer recovery] {self.operation_identity}/{stage}: "
                               f"correcting invalid attempt {previous_invalid['optimizer_attempt']} "
-                              f"(response {response_attempt + 1}/{invalid_budget})", flush=True)
+                              f"(response {response_attempt + 1}/{invalid_budget}, "
+                              f"completion_limit={actual_request['max_tokens']})", flush=True)
                     if role == "optimizer" and attempt_index:
                         # Keep the reusable key stable while ensuring invalid output
                         # is not deterministically sampled again after a restart.
@@ -257,6 +262,7 @@ class CachedBackend:
                                       "finish_reason": choices[0].get("finish_reason") if choices else None}
                             if role == "optimizer":
                                 record["optimizer_recovery_version"] = OPTIMIZER_RECOVERY_VERSION
+                                record["optimizer_completion_recovery_version"] = COMPLETION_RECOVERY_VERSION
                                 record["correction_of_attempt"] = (
                                     previous_invalid["optimizer_attempt"] if previous_invalid is not None else None)
                                 record["completion_budget_reduced"] = actual_request["max_tokens"] < max_tokens
@@ -305,7 +311,9 @@ class CachedBackend:
         if reason in {"length", "content_filter"} or not content.strip():
             raise OptimizerResponseError(
                 f"Incomplete optimizer output in {stage} (finish_reason={reason!r}); "
-                f"inspect saved call {record['cache_key']}. Increase optimizer_max_tokens if truncated.")
+                f"completion_limit={record.get('request', {}).get('max_tokens')}, "
+                f"completion_tokens={record.get('usage', {}).get('completion_tokens')}; "
+                f"inspect calls/invalid/{record['cache_key']} for the archived response.")
         try:
             parsed = parse_optimizer_json(content)
         except OptimizerJSONError as exc:

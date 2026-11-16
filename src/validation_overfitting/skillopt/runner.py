@@ -26,7 +26,7 @@ from .config import SkillOptConfig
 from .holdouts import HoldoutEnsemble
 from . import reports
 from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
-from .recovery import OPTIMIZER_RECOVERY_VERSION
+from .recovery import COMPLETION_RECOVERY_VERSION, OPTIMIZER_RECOVERY_VERSION
 
 
 def _read(path: Path) -> dict:
@@ -122,6 +122,7 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         "text_validation_version": TEXT_VALIDATION_VERSION,
         "proposal_guidance_version": PROPOSAL_GUIDANCE_VERSION,
         "optimizer_recovery_version": OPTIMIZER_RECOVERY_VERSION,
+        "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
         "model": model.name, "model_config": model.public_dict(),
         "resolved_api_base": model.resolved_api_base(), "dataset": dataset.name,
         "dataset_config": {"name": dataset.name, **dataset.loader_options()}, "seed": seed,

@@ -400,6 +400,31 @@ there is no silent unconstrained fallback. Client-side validation and the
 four-response default limit remain in force, including for truncated output or
 an endpoint that does not honor the constraint.
 
+Completion recovery also recognizes `finish_reason="length"`. Upstream slow
+updates request 16,384 completion tokens and describe guidance as having no
+length limit, while the experiment caps optimizer output at 4,096 tokens.
+After truncation, the optimizer receives the actual available completion limit
+and regenerates a shorter complete response. Slow/meta retries emit the required
+guidance field and omit optional reasoning metadata. The requested guidance
+length decreases across repeated invalid attempts. Original training evidence
+and the configured token ceiling are retained.
+
+This policy is recorded as `bounded_optimizer_completion_v1`. A supported
+existing run records its adoption in `optimizer_completion_recovery.json`,
+including the checkpoint position and implementation hashes. New runs record
+the policy in their configuration. Reporting identifies the continuation
+separately. Valid cached calls are reused and archived truncated responses
+remain available for diagnosis.
+
+After updating the checkout, resume the pooled multi-holdout experiment using
+the same selection flags as the original run:
+
+```bash
+bash scripts/server/skillopt.sh resume --model qwen --dataset harp --seed 0 \
+  --validation-fraction 1.0 --validation-holdouts 3 \
+  --validation-holdout-strategy majority_pooled
+```
+
 JSON syntax failures still include the decoder's precise
 message, character offset, line/column, and an escaped excerpt around the failure
 (even when it occurs beyond the response prefix). Corrective prompts distinguish
