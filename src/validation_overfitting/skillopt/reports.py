@@ -27,6 +27,7 @@ EVENT_COLUMNS = [
     "far_numerator", "far_denominator", "far_rate", "cumulative_validation_evaluations",
     "action", "previous_validation_accuracy", "candidate_validation_delta", "candidate_hash",
     "candidate_repeated", "validation_cache_hit", "generated_edit_count", "selected_edit_count",
+    "candidate_test_accuracy", "candidate_test_delta",
 ]
 SUMMARY_METRICS = (
     "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",
@@ -74,6 +75,9 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
         row["update_index"] = update_index
         far = false_acceptance_rate(measured)
         row.update({f"far_{key}": value for key, value in far.to_dict().items()})
+        if row.get("candidate_test_accuracy") is not None and row.get("previous_test_accuracy") is not None:
+            # Same comparison the gate made on validation, measured on test.
+            row["candidate_test_delta"] = row["candidate_test_accuracy"] - row["previous_test_accuracy"]
         if baseline:
             for name in ("validation", "test"):
                 current, initial = row.get(f"{name}_accuracy"), baseline.get(f"{name}_accuracy")
@@ -130,6 +134,32 @@ def proposal_outcomes(rows: Sequence[Mapping[str, Any]]) -> dict:
     return result
 
 
+def candidate_selection(rows: Sequence[Mapping[str, Any]]) -> dict | None:
+    """Validation versus test change of every gated candidate (candidate_test_evaluation).
+
+    For accepted candidates the mean of (validation delta - test delta) is the
+    optimism the selection itself adds; rejected candidates show the noise the
+    gate filtered out. None when candidates were not tested.
+    """
+    scored = [row for row in rows if row.get("record_type") == "update"
+              and row.get("candidate_validation_delta") is not None and row.get("candidate_test_delta") is not None]
+    if not scored:
+        return None
+
+    def group(selected):
+        if not selected:
+            return {"n": 0}
+        validation = [row["candidate_validation_delta"] for row in selected]
+        test = [row["candidate_test_delta"] for row in selected]
+        return {"n": len(selected), "mean_validation_delta": sum(validation) / len(selected),
+                "mean_test_delta": sum(test) / len(selected),
+                "mean_gap": sum(v - t for v, t in zip(validation, test)) / len(selected),
+                "test_worse": sum(t < 0 for t in test)}
+
+    return {"accepted": group([row for row in scored if row.get("accepted")]),
+            "rejected": group([row for row in scored if not row.get("accepted")])}
+
+
 def run_summary(run_dir: str | Path) -> dict[str, Any]:
     """Summarize completed and partial runs without loading a model or dataset."""
 
@@ -180,6 +210,7 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "cumulative_validation_evaluations": final.get("cumulative_validation_evaluations", 0),
         "proposal_outcomes": outcomes,
         "acceptance_rate": outcomes["all"]["acceptance_rate"],
+        "candidate_selection": candidate_selection(rows),
     }
 
 

@@ -37,6 +37,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "validation_overfitting.skillopt._vendor" = ["LICENSE", "*.md", "*.patch"]
+"validation_overfitting.datasets" = ["livemath_split.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

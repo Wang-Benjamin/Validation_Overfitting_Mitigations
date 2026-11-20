@@ -58,6 +58,11 @@ class SkillOptModelConfig(ModelConfig):
     optimizer_api_key_env: str | None = None
     optimizer_reasoning_effort: str | None = None
     optimizer_context_window: int | None = None
+    # "upstream" sends target requests as upstream's OpenAI-compatible backend
+    # does: model, messages and max_tokens only, so the server's generation
+    # defaults (e.g. Qwen3.5 thinking and sampling) apply. "project" sends
+    # temperature, seed and Qwen's enable_thinking explicitly.
+    target_request: str = "project"
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -73,6 +78,8 @@ class SkillOptModelConfig(ModelConfig):
             raise ValueError("Model completion budgets must be smaller than context_window")
         if not isinstance(self.enable_thinking, bool):
             raise ValueError("enable_thinking must be a boolean")
+        if self.target_request not in ("project", "upstream"):
+            raise ValueError("target_request must be project or upstream")
         optimizer_fields = ("optimizer_api_base", "optimizer_api_base_env", "optimizer_api_key_env",
                             "optimizer_reasoning_effort", "optimizer_context_window")
         if self.optimizer_model is None:
@@ -126,6 +133,13 @@ class SkillOptConfig:
     # "dataset" adds this project's HARP/MATH proposal guidance and JSON
     # escaping example to optimizer prompts; "none" keeps upstream prompts.
     proposal_guidance: str = "dataset"
+    # Also score every validated candidate on the full test split (recorded
+    # for overfitting analysis; never seen by the optimizer or the gate).
+    candidate_test_evaluation: bool = False
+    # LiveMathematicianBench per-call wall-clock limit in seconds (upstream
+    # exec_timeout: 300). Calls that exceed it are scored wrong, so a slower
+    # GPU than upstream's needs a larger value to measure the same thing.
+    livemath_exec_timeout: int = 300
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -171,9 +185,10 @@ class SkillOptConfig:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
         if self.proposal_guidance not in PROPOSAL_GUIDANCE_MODES:
             raise ValueError(f"proposal_guidance must be one of {PROPOSAL_GUIDANCE_MODES}")
-        for name in ("use_slow_update", "use_meta_skill", "slow_update_gate"):
+        for name in ("use_slow_update", "use_meta_skill", "slow_update_gate", "candidate_test_evaluation"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
+        _integer("livemath_exec_timeout", self.livemath_exec_timeout, minimum=1)
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
             raise ValueError("seeds must be nonempty and unique")
         for seed in self.seeds:

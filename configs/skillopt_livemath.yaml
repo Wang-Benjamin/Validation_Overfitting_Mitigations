@@ -1,0 +1,66 @@
+# Adaptive validation overfitting on LiveMathematicianBench, as SkillOpt runs it.
+# Target Qwen3.5-4B (the paper's small target: 22.4 -> 52.0 on this benchmark),
+# optimizer gpt-5.5, upstream's own environment (prompts, choice shuffling,
+# answer parsing, analyst prompts, seed skill) on its published ID split:
+# train 35, validation 17, test 125. Remaining deviations: README.md
+# ("LiveMathematicianBench").
+# Serve the target with scripts/server/qwen35_livemath.sh (vLLM >= 0.17).
+models:
+  - name: qwen35
+    model: openai/Qwen/Qwen3.5-4B
+    api_base: http://localhost:8000/v1
+    api_base_env: QWEN_API_BASE
+    tokenizer_model: Qwen/Qwen3.5-4B
+    context_window: 32768
+    # Upstream max_completion_tokens for this benchmark.
+    max_tokens: 16384
+    # Upstream's target request (model, messages, max_tokens): Qwen3.5's own
+    # defaults apply, i.e. thinking on and the model's recommended sampling.
+    # The vLLM reasoning parser keeps the thinking out of the graded answer.
+    target_request: upstream
+    enable_thinking: true
+    optimizer_model: gpt-5.5
+    optimizer_api_base: https://api.openai.com/v1
+    optimizer_api_base_env: OPTIMIZER_API_BASE
+    optimizer_api_key_env: OPTIMIZER_API_KEY
+    optimizer_reasoning_effort: medium
+    optimizer_context_window: 200000
+    optimizer_max_tokens: 16384
+
+datasets:
+  - name: livemath
+    split: skillopt_id_split
+
+# Upstream defaults: 4 epochs over the whole training split, batch 40 (so one
+# step per epoch on 35 items), minibatch 8, merge 8, edit budget 4 -> 2,
+# slow update and meta skill on, slow updates ungated, strict validation gate.
+epochs: 4
+# Seeds change choice shuffling, epoch order and sampling; the split is fixed.
+seeds: [0, 1, 2, 3, 4]
+# The whole published validation split (17 items) selects, as upstream.
+validation_fractions: [1.0]
+train_examples: all
+train_sampling: per_epoch
+batch_size: 40
+accumulation: 1
+minibatch_size: 8
+merge_batch_size: 8
+# Upstream uses 64 workers on a large deployment; on one 16 GB GPU fewer
+# concurrent requests keep each call inside the time limit below.
+workers: 16
+analyst_workers: 16
+learning_rate: 4
+min_learning_rate: 2
+lr_scheduler: cosine
+slow_update_samples: 20
+use_slow_update: true
+use_meta_skill: true
+slow_update_gate: false
+proposal_guidance: none
+# Measurement for the overfitting analysis: every candidate the gate scores is
+# also scored on the 125-item test split (never shown to the optimizer/gate).
+candidate_test_evaluation: true
+# Upstream allows 300 s per call on its hardware; a timed-out call is scored
+# wrong, so a slower GPU would turn timeouts into apparent errors.
+livemath_exec_timeout: 1800
+output_dir: results_v9

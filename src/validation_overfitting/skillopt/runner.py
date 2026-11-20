@@ -23,7 +23,7 @@ from ..utils.io import _atomic_write, _json_bytes, _load_jsonl, _save_immutable_
 from . import PROTOCOL_VERSION, UPSTREAM_COMMIT
 from .compat import atomic_json, check_dependency, restore_runtime_snapshot, run_lock
 from .config import SkillOptConfig, samples_per_epoch
-from . import reports
+from . import livemath, reports
 from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
 from .recovery import OPTIMIZER_RECOVERY_VERSION
 
@@ -150,8 +150,13 @@ def native_config(config, model, seed, run_dir, plan):
 class ExperimentObserver:
     """Record updates and test only the retained epoch-end skill, with recovery."""
 
-    def __init__(self, run_dir: Path, adapter, backend, *, plot=True):
+    def __init__(self, run_dir: Path, adapter, backend, *, plot=True, eval_seed=0, candidate_tests=False):
         self.run_dir, self.adapter, self.backend, self.plot = run_dir, adapter, backend, plot
+        # The environment's evaluation seed (LiveMathematicianBench shuffles
+        # answer choices with it; the trainer validates with the run seed).
+        self.eval_seed = eval_seed
+        # Also test every validated candidate (recorded, never fed back).
+        self.candidate_tests = candidate_tests
         self.path = run_dir / "metrics" / "events.jsonl"
         self.events = _load_jsonl(self.path)
         self._operation = None
@@ -183,7 +188,7 @@ class ExperimentObserver:
     def _test(self, event_id, skill):
         context = self.backend.operation(f"measurement/{event_id}") if self.backend else nullcontext()
         with context:
-            environment = self.adapter.build_eval_env(env_num=0, split="valid_unseen", seed=0)
+            environment = self.adapter.build_eval_env(env_num=0, split="valid_unseen", seed=self.eval_seed)
             predictions = self.adapter.rollout(environment, skill, str(self.run_dir / "test" / event_id))
         result = accuracy(row["hard"] for row in predictions)
         if result is None:
@@ -262,6 +267,14 @@ class ExperimentObserver:
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
             "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
         }
+        if self.candidate_tests and candidate_score is not None:
+            # Measurement only: the candidate the gate just scored, on the full
+            # test split. Results never reach the optimizer or the gate.
+            directory = (self.run_dir / "native" / "steps" / f"step_{step:04d}" if update_type == "fast"
+                         else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}")
+            candidate = directory / "candidate_skill.md"
+            if candidate.exists():
+                event["candidate_test_accuracy"] = self._test(f"candidate_{event_id}", candidate.read_text(encoding="utf-8"))
         if record.get("action") == "force_accept":
             # Upstream's ungated slow update: the guidance enters the training
             # skill without a validation pass, while the retained best skill
@@ -412,11 +425,18 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
                 bundles[key] = load_dataset_bundle(dataset.name, seed, **dataset.loader_options())
             bundle = bundles[key]
             selected_validation = validation_subset(bundle.validation, fraction, seed)
+            if bundle.name == "livemath":
+                # Keep the published split's order for the materialized subset.
+                chosen = {example.id for example in selected_validation}
+                selected_validation = tuple(example for example in bundle.validation if example.id in chosen)
             manifest = {**bundle.manifest(), "validation_size": len(selected_validation),
                         "selected_validation_ids": [example.id for example in selected_validation],
                         "selected_validation_hash": _stable_hash([example.id for example in selected_validation])}
             _save_immutable_json(run_dir / "manifest.json", manifest)
-            _save_immutable_bytes(run_dir / "initial_skill.md", b"")
+            # Upstream seeds LiveMathematicianBench with its own initial skill;
+            # HARP and MATH start empty.
+            seed_skill = livemath.initial_skill() if bundle.name == "livemath" else ""
+            _save_immutable_bytes(run_dir / "initial_skill.md", seed_skill.encode("utf-8"))
             plan = _read(run_dir / "training_plan.json")
             if not plan:
                 plan = {"initial_epochs": initial, "target_epochs": initial, "extensions": [],
@@ -434,10 +454,17 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
                     backend.preflight()
                 flat = native_config(config, model, seed, run_dir, plan)
                 flat["env"] = bundle.name
-                adapter_type = {"harp": HarpAdapter, "math": MathAdapter}[bundle.name]
-                adapter = adapter_type(bundle, selected_validation, flat, backend)
+                if bundle.name == "livemath":
+                    flat["env"] = livemath.ENV_NAME
+                    adapter = livemath.make_adapter(bundle, selected_validation, flat, run_dir)
+                else:
+                    adapter_type = {"harp": HarpAdapter, "math": MathAdapter}[bundle.name]
+                    adapter = adapter_type(bundle, selected_validation, flat, backend)
                 adapter.setup(flat)
-                observer = ExperimentObserver(run_dir, adapter, backend, plot=plot)
+                observer = ExperimentObserver(
+                    run_dir, adapter, backend, plot=plot,
+                    eval_seed=seed if bundle.name == "livemath" else 0,
+                    candidate_tests=config.candidate_test_evaluation)
                 try:
                     observer.reconcile(state)
                     ReflACTTrainer(flat, adapter, observer=observer).train()

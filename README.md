@@ -297,6 +297,56 @@ optimizer calls. Four epochs at 0.25 are roughly 14,000 training and 69,000
 validation answers plus about 3,000 `gpt-5.5` calls; use `estimate` first.
 A smaller `train_examples` reduces cost but departs from the upstream default.
 
+## LiveMathematicianBench with Qwen3.5-4B
+
+[`configs/skillopt_livemath.yaml`](configs/skillopt_livemath.yaml) measures
+adaptive validation overfitting on the benchmark where the SkillOpt paper
+reports its largest small-model gain (Qwen3.5-4B, 22.4 → 52.0). Everything on
+the benchmark side is upstream's: SkillOpt's own `livemathematicianbench`
+environment class (rollout prompt, per-seed answer-choice shuffling, answer
+parser, analyst prompts, initial skill) and its published ID split, vendored
+unchanged in `datasets/livemath_split.json` (train 35, validation 17, test
+125; dataset revision `b72450f`). Seeds share the split and change choice
+shuffling, epoch order and sampling. Target requests use upstream's form
+(`model`, `messages`, `max_tokens`), so Qwen3.5's own defaults apply: thinking
+on and its recommended sampling. The optimizer is `gpt-5.5`, as in the
+upstream-aligned configs above. Results go to `results_v9/`.
+
+```bash
+bash scripts/server/qwen35_livemath.sh setup   # once: conda env with vLLM >= 0.17
+bash scripts/server/qwen35_livemath.sh start   # Qwen3.5-4B, --reasoning-parser qwen3
+bash scripts/server/qwen35_livemath.sh data    # download and check the split (HF_TOKEN if needed)
+bash scripts/server/qwen35_livemath.sh run 0   # seed 0; run again to resume
+bash scripts/server/qwen35_livemath.sh status 0
+```
+
+**Measuring overfitting.** With `candidate_test_evaluation: true` every
+candidate the gate scores is also scored on the 125-item test split; the
+result is recorded only (`candidate_test_accuracy`, `candidate_test_delta` in
+`metrics/events.csv`) and never reaches the optimizer or the gate.
+`summary.json` → `candidate_selection` compares the validation and test change
+of accepted and rejected candidates: for accepted ones,
+`mean_gap` = mean(validation delta − test delta) is the optimism added by
+selecting on 17 validation items (one item is 5.9 points).
+
+**Differences from upstream**, besides those listed above:
+
+- *Backported fix (upstream #309).* At the pinned commit the rollout writes
+  each item under `predictions/_mapped-<sha256>` (`202602:12` is not a portable
+  path segment) while the analyst still reads `predictions/<id>`, finds no
+  trajectory and ends every step with "no usable patches". Upstream main
+  resolves the mapped directory in the reader; here a relative link from the
+  raw ID gives the pinned reader the same files.
+- *Failed calls are not scored.* Upstream scores a target call that raised as
+  wrong and keeps that row on resume. Here the run stops instead, the row is
+  removed, and resuming asks again. Wall-clock timeouts stay scored wrong, as
+  upstream.
+- *Time limit and concurrency.* Upstream allows 300 s per call with 64
+  workers on its deployment. On one 16 GB GPU the config uses 16 workers and
+  `livemath_exec_timeout: 1800`, so a slow GPU does not turn into wrong answers.
+- The test split is measured at baseline, at every changed epoch and for
+  every candidate, as described above for the other configs.
+
 ## HARP protocol and metrics
 
 The [HARP loader](src/validation_overfitting/datasets/harp.py) downloads the

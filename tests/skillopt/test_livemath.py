@@ -1,0 +1,223 @@
+"""LiveMathematicianBench through SkillOpt's own environment."""
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from validation_overfitting.config import DatasetConfig
+from validation_overfitting.datasets import livemath as livemath_data
+from validation_overfitting.datasets import load_dataset_bundle
+from validation_overfitting.skillopt import backend as backend_module
+from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModelConfig, load_config
+
+ROOT = Path(__file__).resolve().parents[2]
+SPLIT_SHA256 = "95a7239a158bafbc17c0c9a7e99684b193eac323ae571043269167bba8c6000d"
+
+
+def _raw_rows():
+    """One fixture row per manifest ID, in upstream's raw file format."""
+    files: dict[str, list[dict]] = {}
+    for entries in livemath_data.split_manifest()["splits"].values():
+        for entry in entries:
+            month, number = entry["id"].split(":")
+            files.setdefault(entry["source_file"], []).append({
+                "month": month, "no": int(number), "theorem_type": ["analysis"],
+                "theorem": f"THEOREM {entry['id']}", "sketch": f"SKETCH {entry['id']}",
+                "mcq": {"question": f"QUESTION {entry['id']}: which statement holds?",
+                        "choices": [{"label": label, "text": f"{'right' if label == 'C' else 'wrong'} {label}"}
+                                    for label in "ABCDE"],
+                        "correct_choice": {"label": "C"}},
+            })
+    return {"raw": files}
+
+
+def test_published_split_is_vendored_unchanged():
+    manifest = livemath_data.split_manifest()
+    assert hashlib.sha256(livemath_data.SPLIT_FILE.read_bytes()).hexdigest() == SPLIT_SHA256
+    ids = {name: [entry["id"] for entry in entries] for name, entries in manifest["splits"].items()}
+    assert {name: len(values) for name, values in ids.items()} == {"train": 35, "val": 17, "test": 125}
+    assert len(set().union(*ids.values())) == 177
+    assert manifest["manifest"]["source_revision"] == livemath_data.LIVEMATH_REVISION
+
+
+def test_loader_builds_the_published_split_with_upstream_items():
+    pytest.importorskip("skillopt")
+    bundle = load_dataset_bundle("LiveMathematicianBench", 3, rows_by_split=_raw_rows())
+    manifest = livemath_data.split_manifest()["splits"]
+    assert [example.id for example in bundle.train] == [entry["id"] for entry in manifest["train"]]
+    assert [example.id for example in bundle.validation] == [entry["id"] for entry in manifest["val"]]
+    assert [example.id for example in bundle.test] == [entry["id"] for entry in manifest["test"]]
+    item = bundle.train[0].grading_payload["item"]
+    assert item["source_path"] == manifest["train"][0]["source_file"]
+    assert item["correct_choice"] == {"label": "C", "text": "right C"}
+    graded = livemath_data.LiveMathDataset().grade(bundle.test[:2], ["<answer>C</answer>", "<answer>A</answer>"])
+    assert [result.correct for result in graded] == [True, False]
+
+
+def test_loader_rejects_missing_ids():
+    pytest.importorskip("skillopt")
+    rows = _raw_rows()
+    first = next(iter(rows["raw"]))
+    rows["raw"][first] = rows["raw"][first][1:]
+    with pytest.raises(ValueError, match="lack split IDs"):
+        load_dataset_bundle("livemath", 0, rows_by_split=rows)
+
+
+def test_livemath_dataset_config_is_restricted():
+    DatasetConfig("livemath", split="skillopt_id_split")
+    with pytest.raises(ValueError, match="skillopt_id_split"):
+        DatasetConfig("livemath", split="stratified_70_15_15")
+    with pytest.raises(ValueError, match="pinned source"):
+        DatasetConfig("livemath", source_url="https://example.invalid/x.json", sha256="0" * 64)
+
+
+def test_livemath_config():
+    config = load_config(ROOT / "configs" / "skillopt_livemath.yaml")
+    model = config.models[0]
+    assert (model.model, model.max_tokens, model.target_request) == ("openai/Qwen/Qwen3.5-4B", 16384, "upstream")
+    assert (model.optimizer_model, model.optimizer_reasoning_effort) == ("gpt-5.5", "medium")
+    assert config.datasets[0].name == "livemath" and config.validation_fractions == (1.0,)
+    assert (config.epochs, config.train_examples, config.batch_size, config.learning_rate) == (4, "all", 40, 4)
+    assert not config.slow_update_gate and config.proposal_guidance == "none"
+    assert config.candidate_test_evaluation and config.output_dir == "results_v9"
+    with pytest.raises(ValueError, match="target_request"):
+        SkillOptModelConfig("x", "openai/x", target_request="other")
+
+
+def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
+    from validation_overfitting.skillopt.livemath import _strict_rollout
+
+    calls = []
+
+    def rollout(items, skill, out_dir, **kwargs):
+        calls.append(sorted(json.loads(line)["id"] for line in
+                            (Path(out_dir) / "results.jsonl").read_text().splitlines())
+                     if (Path(out_dir) / "results.jsonl").exists() else [])
+        rows = [{"id": "a", "hard": 1, "fail_reason": ""},
+                {"id": "b", "hard": 0, "fail_reason": "task-timeout-360s"},
+                {"id": "c", "hard": 0, "fail_reason": "error: connection refused"}]
+        (Path(out_dir) / "results.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        return rows
+
+    strict = _strict_rollout(rollout)
+    with pytest.raises(RuntimeError, match="1 target call"):
+        strict([], "", str(tmp_path))
+    kept = [json.loads(line)["id"] for line in (tmp_path / "results.jsonl").read_text().splitlines()]
+    assert kept == ["a", "b"]  # the timeout stays scored, as upstream
+    with pytest.raises(RuntimeError):
+        strict([], "", str(tmp_path))
+    assert calls[-1] == ["a", "b"]
+
+
+def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
+    """Real trainer and upstream LiveMathematicianBench environment; fake endpoints."""
+    pytest.importorskip("skillopt")
+    from skillopt.model import openai_compatible_backend as transport
+    from validation_overfitting.skillopt import livemath, runner
+
+    rows = _raw_rows()
+    monkeypatch.setattr(runner, "load_dataset_bundle",
+                        lambda name, seed, **kw: load_dataset_bundle(name, seed, rows_by_split=rows))
+    monkeypatch.setenv("OPENAI_API_KEY", "local-vllm-key")
+    monkeypatch.setenv("OPTIMIZER_FIXTURE_KEY", "hosted-optimizer-secret")
+
+    class TokenCounter:
+        source = "fake_endpoint"
+
+        def __init__(self, config):
+            pass
+
+        def count(self, messages, **kwargs):
+            return sum(len(str(message.get("content", ""))) for message in messages) // 4 + 20
+
+    monkeypatch.setattr(backend_module, "ChatTokenCounter", TokenCounter)
+    target_requests, optimizer_requests = [], []
+
+    def response(content):
+        return SimpleNamespace(model_dump=lambda mode="json": {
+            "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+
+    def target_create(**request):
+        target_requests.append(request)
+        system, user = request["messages"][0]["content"], request["messages"][-1]["content"]
+        if user == "Reply with ready.":
+            return response("ready")
+        right = next(line[0] for line in user.splitlines() if line[1:].startswith(". right"))
+        wrong = next(line[0] for line in user.splitlines() if line[1:].startswith(". wrong"))
+        return response(f"<answer>{right if 'CHECK:' in system else wrong}</answer>")
+
+    def optimizer_create(**request):
+        optimizer_requests.append(request)
+        user = request["messages"][-1]["content"]
+        if '"ready": true' in user:
+            return response('{"ready": true}')
+        edits = [{"op": "append", "content": "CHECK: compare every option with the exact theorem."},
+                 *[{"op": "append", "content": f"CHECK: alternative {index}."} for index in range(4)]]
+        return response(json.dumps({
+            "patch": {"reasoning": "Use a reusable check.", "edits": edits},
+            "edits": edits, "selected_indices": [0],
+            "slow_update_content": "Keep checks that fixed training answers.",
+            "meta_skill_content": "Prefer checks that improved paired training outcomes.",
+        }))
+
+    monkeypatch.setattr(transport, "_get_client", lambda role: SimpleNamespace(
+        models=SimpleNamespace(list=lambda: SimpleNamespace(data=[SimpleNamespace(id="Qwen/Qwen3.5-4B")])),
+        chat=SimpleNamespace(completions=SimpleNamespace(create=target_create))))
+    monkeypatch.setattr(backend_module, "make_optimizer_client", lambda optimizer, timeout: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=optimizer_create))))
+
+    config = SkillOptConfig(
+        models=(SkillOptModelConfig(
+            "qwen35", "openai/Qwen/Qwen3.5-4B", api_base="http://fake/v1", max_tokens=16384,
+            context_window=32768, enable_thinking=True, target_request="upstream",
+            optimizer_model="gpt-5.5", optimizer_api_base="http://optimizer/v1",
+            optimizer_api_key_env="OPTIMIZER_FIXTURE_KEY", optimizer_reasoning_effort="medium",
+            optimizer_context_window=200000, optimizer_max_tokens=16384),),
+        datasets=(DatasetConfig("livemath", split="skillopt_id_split"),), seeds=(3,),
+        validation_fractions=(1.0,), epochs=1, train_examples="all", batch_size=40, minibatch_size=8,
+        workers=8, analyst_workers=4, slow_update_samples=4, slow_update_gate=False,
+        proposal_guidance="none", candidate_test_evaluation=True, output_dir=str(tmp_path),
+    )
+    summary = runner.execute(config, plot=False)[0]
+    run_dir = Path(summary["run_dir"])
+    assert summary["completed_epochs"] == 1
+    assert (run_dir / "initial_skill.md").read_text() == livemath.initial_skill()
+    split = run_dir / "data" / "livemath_split"
+    assert [len(json.loads((split / name / "items.json").read_text())) for name in ("train", "val", "test")] == [35, 17, 125]
+
+    # Upstream's target request form; Qwen3.5's server defaults decide thinking.
+    rollouts = [request for request in target_requests if request["messages"][-1]["content"] != "Reply with ready."]
+    assert rollouts and all(set(request) == {"model", "messages", "max_tokens", "timeout"} for request in rollouts)
+    assert all(request["model"] == "Qwen/Qwen3.5-4B" and request["max_tokens"] == 16384 for request in rollouts)
+    assert all(request["timeout"] == 300 for request in rollouts)
+    assert all("Live Mathematical MCQ Heuristics" in request["messages"][0]["content"] for request in rollouts)
+
+    # Only training items reach the optimizer, without theorem or proof sketch.
+    # The analyst sees their trajectories (upstream #309 fix backported: the
+    # pinned reader looked for predictions/<raw id> beside _mapped-<sha256>).
+    optimizer_text = json.dumps([request["messages"] for request in optimizer_requests])
+    train_ids = [entry["id"] for entry in livemath_data.split_manifest()["splits"]["train"]]
+    assert "### Trajectory" in optimizer_text
+    assert sum(f"QUESTION {item_id}:" in optimizer_text for item_id in train_ids) == 35
+    held_out = [entry["id"] for name in ("val", "test") for entry in livemath_data.split_manifest()["splits"][name]]
+    assert not any(f"QUESTION {item_id}:" in optimizer_text for item_id in held_out)
+    assert "THEOREM " not in optimizer_text and "SKETCH " not in optimizer_text
+
+    events = [json.loads(line) for line in (run_dir / "metrics" / "events.jsonl").read_text().splitlines()]
+    baseline = events[0]
+    assert baseline["validation_accuracy"] == 0 and baseline["test_accuracy"] == 0
+    fast = [event for event in events if event.get("update_type") == "fast"]
+    assert fast and fast[0]["accepted"] and fast[0]["candidate_test_accuracy"] == 1.0
+    assert (run_dir / "test" / f"candidate_{fast[0]['event_id']}" / "results.jsonl").exists()
+    selection = summary["candidate_selection"]["accepted"]
+    assert selection["n"] == 1 and selection["mean_validation_delta"] == 1.0 and selection["mean_test_delta"] == 1.0
+    epoch = [event for event in events if event["record_type"] == "epoch"][-1]
+    assert epoch["test_accuracy"] == 1.0
+
+    # Test choices are shuffled with the run seed, as upstream's evaluation.
+    test_rows = [json.loads(line) for line in (run_dir / "test" / "baseline" / "results.jsonl").read_text().splitlines()]
+    assert len(test_rows) == 125 and len({row["correct_label"] for row in test_rows}) > 1

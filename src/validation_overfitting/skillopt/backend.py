@@ -212,6 +212,11 @@ class CachedBackend:
                        "max_completion_tokens": max_tokens}
             if self.optimizer.get("reasoning_effort") and not tools:
                 request["reasoning_effort"] = self.optimizer["reasoning_effort"]
+        elif role == "target" and self.config.get("target_request") == "upstream":
+            # Upstream's OpenAI-compatible target request: server defaults for
+            # sampling and thinking.
+            request = {"model": (deployment or self.config["model"]).removeprefix("openai/"),
+                       "messages": messages, "max_tokens": max_tokens}
         else:
             temperature = float(self.config.get("proposer_temperature", 0.7) if role == "optimizer"
                                 else self.config.get("solver_temperature", 0.0))

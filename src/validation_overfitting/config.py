@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("harp", "math")
+DATASET_NAMES = ("harp", "math", "livemath")
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
 # error_grounded_v1: map-reduce error ledger plus sampled failed examples
@@ -81,6 +81,13 @@ class DatasetConfig:
             object.__setattr__(self, "stratify_by", tuple(self.stratify_by))
         if isinstance(self.split_seed, bool) or not isinstance(self.split_seed, int):
             raise ValueError("split_seed must be an integer")
+        if self.name == "livemath":
+            # SkillOpt's published ID split at a pinned dataset revision.
+            if self.source_url is not None or self.sha256 is not None:
+                raise ValueError("LIVEMATH uses its built-in pinned source")
+            if self.split not in (None, "skillopt_id_split") or self.stratify_by is not None:
+                raise ValueError("LIVEMATH supports only split: skillopt_id_split")
+            return
         if (self.source_url is None) != (self.sha256 is None):
             raise ValueError(f"{self.name.upper()} needs both source_url and sha256, or neither for the built-in pin")
         if self.split not in (None, "stratified_70_15_15"):
