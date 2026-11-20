@@ -22,7 +22,7 @@ from ..utils.hashing import _safe_token, _stable_hash
 from ..utils.io import _atomic_write, _json_bytes, _load_jsonl, _save_immutable_bytes, _save_immutable_json
 from . import PROTOCOL_VERSION, UPSTREAM_COMMIT
 from .compat import atomic_json, check_dependency, restore_runtime_snapshot, run_lock
-from .config import SkillOptConfig
+from .config import SkillOptConfig, samples_per_epoch
 from . import reports
 from .text_integrity import TEXT_VALIDATION_VERSION, PROPOSAL_GUIDANCE_VERSION, validate_generated_text
 from .recovery import OPTIMIZER_RECOVERY_VERSION
@@ -121,7 +121,10 @@ def native_config(config, model, seed, run_dir, plan):
         "num_epochs": plan["target_epochs"], "train_size": sample_count,
         "schedule_total_steps": plan["initial_epochs"] * steps,
         "model_backend": "openai_compatible", "optimizer_backend": "openai_compatible",
-        "target_backend": "openai_compatible", "target_model": served_model, "optimizer_model": served_model,
+        "target_backend": "openai_compatible", "target_model": served_model,
+        # The transport sends optimizer calls to model.optimizer_model when set;
+        # the trainer only records this name.
+        "optimizer_model": model.optimizer_model or served_model,
         "openai_compatible_base_url": model.resolved_api_base(),
         "openai_compatible_api_key": model.resolved_api_key() or os.getenv("OPENAI_API_KEY") or "local",
         "model_config": model.public_dict(),
@@ -132,7 +135,9 @@ def native_config(config, model, seed, run_dir, plan):
         "openai_compatible_timeout_seconds": model.api_timeout,
         "edit_budget": config.learning_rate, "min_edit_budget": config.min_learning_rate,
         "skill_update_mode": "patch", "lr_control_mode": "fixed", "failure_only": False,
-        "slow_update_gate_with_selection": True, "longitudinal_pair_policy": "mixed",
+        # False is upstream SkillOpt's default: slow guidance is force-injected
+        # into the training skill only; best_skill (tested) is unchanged.
+        "slow_update_gate_with_selection": config.slow_update_gate, "longitudinal_pair_policy": "mixed",
         "use_gate": True, "gate_metric": "hard", "use_semantic_density": False,
         "use_skill_aware_reflection": False, "reasoning_effort": "",
         "sel_env_num": 0, "test_env_num": 0,
@@ -257,6 +262,14 @@ class ExperimentObserver:
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
             "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
         }
+        if record.get("action") == "force_accept":
+            # Upstream's ungated slow update: the guidance enters the training
+            # skill without a validation pass, while the retained best skill
+            # (validated, and the one tested) is unchanged.
+            validate_generated_text(skill, field="$.training_skill")
+            relative = Path("skills") / "training" / f"{event_id}.md"
+            _save_immutable_bytes(self.run_dir / relative, skill.encode("utf-8"))
+            event.update(unvalidated_training_change=True, training_skill_path=str(relative))
         self.events.append(event)
         self._flush()
 
@@ -282,6 +295,7 @@ class ExperimentObserver:
                 "candidate_validation_delta": None, "candidate_hash": None,
                 "candidate_repeated": None, "validation_cache_hit": None,
                 "generated_edit_count": None, "selected_edit_count": None,
+                "unvalidated_training_change": None, "training_skill_path": None,
                 "train_accuracy": correct / n if n else None, "training_examples": n,
                 "validation_delta": retained["validation_accuracy"] - previous["validation_accuracy"] if accepted else None,
                 "previous_test_accuracy": previous["test_accuracy"],
@@ -317,7 +331,7 @@ class ExperimentObserver:
             self._update(f"step_{record['step']:04d}", record, payload["skill"], record["epoch"], record["step"], "fast")
         elif event == "slow":
             record = payload["record"]
-            if record.get("action") in {"accept", "accept_new_best", "reject"}:
+            if record.get("action") in {"accept", "accept_new_best", "reject", "force_accept"}:
                 self._update(f"slow_epoch_{payload['epoch']:04d}", record, payload["skill"], payload["epoch"], payload["step"], "slow")
         elif event == "epoch":
             self._epoch(payload["epoch"], payload["step"])
@@ -406,7 +420,7 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             plan = _read(run_dir / "training_plan.json")
             if not plan:
                 plan = {"initial_epochs": initial, "target_epochs": initial, "extensions": [],
-                        "samples_per_epoch": min(config.train_examples, len(bundle.train))}
+                        "samples_per_epoch": samples_per_epoch(config, len(bundle.train))}
                 atomic_json(run_dir / "training_plan.json", plan)
             if action == "extend":
                 plan = extend_plan(run_dir, additional_epochs)
@@ -414,6 +428,7 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             backend_config = model.public_dict()
             if dataset.name == "math":
                 backend_config["dataset_name"] = dataset.name
+            backend_config["proposal_guidance"] = config.proposal_guidance
             with backend_session(backend_config, run_dir, seed=seed) as backend:
                 if preflight:
                     backend.preflight()
@@ -440,7 +455,7 @@ def estimate(config: SkillOptConfig, filters=None):
         if key not in bundles:
             bundles[key] = load_dataset_bundle(dataset.name, seed, **dataset.loader_options())
         bundle = bundles[key]
-        n = min(config.train_examples, len(bundle.train))
+        n = samples_per_epoch(config, len(bundle.train))
         steps = math.ceil(n / (config.batch_size * config.accumulation))
         validation_size = len(validation_subset(bundle.validation, fraction, seed))
         run_dir = run_directory(config, model, dataset, seed, fraction)

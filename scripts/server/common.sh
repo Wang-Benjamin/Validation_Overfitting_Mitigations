@@ -104,8 +104,18 @@ start_run() {  # model dataset seed fraction [extra run arguments...]
   name="$(run_window_name "$model" "$dataset" "$seed" "$fraction")"
   log="$LOG_DIR/$name.log"
   mkdir -p "$LOG_DIR"
+  # A hosted optimizer's key is read inside the window at run time, so it never
+  # appears in the tmux command, the dry-run output or the run log.
+  local key_file="${OPTIMIZER_API_KEY_FILE:-$HOME/.config/validation_overfitting/optimizer_api_key}"
+  local optimizer_env=""
+  if [ -f "$key_file" ]; then
+    optimizer_env="OPTIMIZER_API_KEY=\"\$(cat '$key_file')\" "
+  fi
+  if [ -n "${OPTIMIZER_API_BASE:-}" ]; then
+    optimizer_env="${optimizer_env}OPTIMIZER_API_BASE='$OPTIMIZER_API_BASE' "
+  fi
   command="cd '$REPO' && env OPENAI_API_KEY='$API_KEY' QWEN_API_BASE='http://localhost:$PORT/v1' \
-PYTHONUNBUFFERED=1 \
+${optimizer_env}PYTHONUNBUFFERED=1 \
 '$VO_VENV/bin/validation-overfitting' skillopt run --config '$CONFIG' --model '$model' --dataset '$dataset' \
 --seed '$seed' --validation-fraction '$fraction' $* 2>&1 | tee -a '$log'"
   if tmux_has_session exp; then

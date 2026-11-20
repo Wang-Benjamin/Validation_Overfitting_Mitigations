@@ -236,6 +236,67 @@ dataset-specific optimizer wording. No additional answer-rewriting model is intr
 Outputs are under `results_v7/math/skillopt/qwen/`, with protocol
 `math_skillopt_v3_text_integrity`, separate from HARP results.
 
+## Upstream-aligned SkillOpt
+
+[`configs/skillopt_vanilla.yaml`](configs/skillopt_vanilla.yaml) (HARP) and
+[`configs/skillopt_math_vanilla.yaml`](configs/skillopt_math_vanilla.yaml) (MATH)
+run SkillOpt as close to the pinned upstream defaults
+(`configs/_base_/default.yaml` at `1a44050`) as the experiment allows. They
+write to `results_v8/`, separate from the v3 protocol in `results_v7/`.
+
+| Setting | v3 protocol (`skillopt.yaml`) | Upstream-aligned (`*_vanilla.yaml`) |
+| --- | --- | --- |
+| Optimizer model | Qwen3-4B (the target itself) | `gpt-5.5`, reasoning effort `medium` (upstream default) |
+| Optimizer request | `max_tokens`, temperature 0.7, seed | Upstream's form: `max_completion_tokens`, `reasoning_effort`, no temperature or seed |
+| Optimizer completion cap | 4,096 | 16,384 (upstream stages request 16,384) |
+| Solver completion cap | 4,096 | 16,384 (upstream math benchmark) |
+| Epochs / training examples | 10 epochs × 200 sampled | 4 epochs × whole training split (`train_examples: all`) |
+| Slow update | gated on validation | force-accepted into the training skill (upstream) |
+| Optimizer prompts | + HARP/MATH guidance and JSON escaping example | upstream prompts only (`proposal_guidance: none`) |
+
+Unchanged in both: batch 40, minibatch 8, merge 8, edit budget 4 → 2 (cosine),
+meta skill, strict validation gate for fast updates (ties rejected), Qwen3-4B
+target with thinking off at temperature 0.
+
+**Remaining deviations from upstream**, kept because the study needs them:
+the empty initial skill; the HARP/MATH solver prompt and grader; the full
+test split measured on the retained best skill at every changed epoch (upstream
+evaluates `best_skill.md` once after training, and its end-of-training
+validation of the final, possibly slow-updated, skill is skipped); validated,
+cached and resumable endpoint calls, with an invalid optimizer response
+regenerated using its error message (unconstrained for a hosted optimizer).
+
+**Slow updates.** With `slow_update_gate: false` the guidance enters the
+skill used for further training without a validation pass, exactly as upstream.
+The retained best skill, which is the one tested and reported, does not change.
+Each such update appears in `metrics/events.jsonl` with
+`action: force_accept`, `unvalidated_training_change: true` and a snapshot in
+`skills/training/`, and is counted as `force_accepted` in `proposal_outcomes`.
+
+**Optimizer endpoint.** Set the key in the environment, or for tmux launches
+in `~/.config/validation_overfitting/optimizer_api_key` (or the path in
+`OPTIMIZER_API_KEY_FILE`), which the run window reads at start so the key never
+appears in commands or logs. `OPTIMIZER_API_BASE` selects another
+OpenAI-compatible provider, such as an Azure OpenAI `/openai/v1` endpoint.
+`OPENAI_API_KEY` stays the local vLLM key.
+
+```bash
+mkdir -p ~/.config/validation_overfitting
+printf '%s' "$YOUR_OPENAI_KEY" > ~/.config/validation_overfitting/optimizer_api_key
+chmod 600 ~/.config/validation_overfitting/optimizer_api_key
+
+CONFIG=configs/skillopt_vanilla.yaml bash scripts/server/skillopt.sh estimate \
+  --model qwen --dataset harp --seed 0 --validation-fraction 0.25
+CONFIG=configs/skillopt_vanilla.yaml bash scripts/server/03_run.sh harp 0 0.25
+```
+
+**Cost.** A whole-split epoch has many more gate decisions: HARP's 3,568
+training problems give 90 steps per epoch, each scoring its candidate on the
+selected validation subset (192 problems at 0.25, 765 at 1.0), and about eight
+optimizer calls. Four epochs at 0.25 are roughly 14,000 training and 69,000
+validation answers plus about 3,000 `gpt-5.5` calls; use `estimate` first.
+A smaller `train_examples` reduces cost but departs from the upstream default.
+
 ## HARP protocol and metrics
 
 The [HARP loader](src/validation_overfitting/datasets/harp.py) downloads the

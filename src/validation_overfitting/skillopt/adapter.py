@@ -54,7 +54,10 @@ class HarpDataLoader(BaseDataLoader):
         self.test_items = [_item(ex, "test") for ex in bundle.test]
 
     def get_train_size(self) -> int:
-        return min(int(self.config.get("train_examples", 200)), len(self.bundle.train))
+        configured = self.config.get("train_examples", 200)
+        if configured == "all":
+            return len(self.bundle.train)
+        return min(int(configured), len(self.bundle.train))
 
     def plan_train_epoch(self, *, epoch: int, steps_per_epoch: int, accumulation: int,
                          batch_size: int, seed: int, **kwargs) -> list[BatchSpec]:
@@ -192,11 +195,17 @@ class HarpAdapter(EnvAdapter):
     def get_task_types(self) -> list[str]:
         return sorted({item["task_type"] for item in self.dataloader.train_items}) or [self.dataloader.bundle.name]
 
+    def _with_guidance(self, prompt: str) -> str:
+        # proposal_guidance "none" keeps upstream SkillOpt's analyst prompts.
+        if self.config.get("proposal_guidance", "dataset") == "none":
+            return prompt
+        return prompt + "\n\n" + self._math_prompt()
+
     def get_error_minibatch_prompt(self) -> str:
-        return super().get_error_minibatch_prompt() + "\n\n" + self._math_prompt()
+        return self._with_guidance(super().get_error_minibatch_prompt())
 
     def get_success_minibatch_prompt(self) -> str:
-        return super().get_success_minibatch_prompt() + "\n\n" + self._math_prompt()
+        return self._with_guidance(super().get_success_minibatch_prompt())
 
     @staticmethod
     def _math_prompt() -> str:

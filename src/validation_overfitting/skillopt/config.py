@@ -14,6 +14,8 @@ from ..config import DatasetConfig, ModelConfig, TRAIN_SAMPLING_MODES
 
 
 SKILLOPT_COMMIT = "1a44050fc53aa4938a7a3927b6cca550491bfe51"
+REASONING_EFFORTS = (None, "minimal", "low", "medium", "high", "xhigh")
+PROPOSAL_GUIDANCE_MODES = ("dataset", "none")
 
 
 def _integer(name: str, value: Any, *, minimum: int = 1) -> None:
@@ -45,6 +47,17 @@ class SkillOptModelConfig(ModelConfig):
     optimizer_max_tokens: int = 4096
     api_timeout: float = 300.0
     enable_thinking: bool = False
+    # Separate optimizer model (SkillOpt's default design: a strong optimizer
+    # editing the skill of a frozen target). Unset: the target also optimizes.
+    # The optimizer endpoint is any OpenAI Chat Completions API; requests use
+    # upstream SkillOpt's reasoning-model form (max_completion_tokens and
+    # reasoning_effort, no temperature or seed).
+    optimizer_model: str | None = None
+    optimizer_api_base: str | None = None
+    optimizer_api_base_env: str | None = None
+    optimizer_api_key_env: str | None = None
+    optimizer_reasoning_effort: str | None = None
+    optimizer_context_window: int | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -54,10 +67,34 @@ class SkillOptModelConfig(ModelConfig):
         _number("api_timeout", self.api_timeout, minimum=0.001)
         _number("solver_temperature", self.solver_temperature, minimum=0, maximum=2)
         _number("proposer_temperature", self.proposer_temperature, minimum=0, maximum=2)
-        if self.max_tokens >= self.context_window or self.optimizer_max_tokens >= self.context_window:
+        if self.max_tokens >= self.context_window:
+            raise ValueError("Model completion budgets must be smaller than context_window")
+        if self.optimizer_max_tokens >= self.effective_optimizer_context_window:
             raise ValueError("Model completion budgets must be smaller than context_window")
         if not isinstance(self.enable_thinking, bool):
             raise ValueError("enable_thinking must be a boolean")
+        optimizer_fields = ("optimizer_api_base", "optimizer_api_base_env", "optimizer_api_key_env",
+                            "optimizer_reasoning_effort", "optimizer_context_window")
+        if self.optimizer_model is None:
+            if any(getattr(self, name) is not None for name in optimizer_fields):
+                raise ValueError("optimizer endpoint settings require optimizer_model")
+        else:
+            if not isinstance(self.optimizer_model, str) or not self.optimizer_model.strip():
+                raise ValueError("optimizer_model must be a nonempty string")
+            if not (self.optimizer_api_base or self.optimizer_api_base_env):
+                raise ValueError("optimizer_model requires optimizer_api_base or optimizer_api_base_env")
+            if self.optimizer_reasoning_effort not in REASONING_EFFORTS:
+                raise ValueError(f"optimizer_reasoning_effort must be one of {REASONING_EFFORTS}")
+            if self.optimizer_context_window is not None:
+                _integer("optimizer_context_window", self.optimizer_context_window)
+
+    @property
+    def separate_optimizer(self) -> bool:
+        return self.optimizer_model is not None
+
+    @property
+    def effective_optimizer_context_window(self) -> int:
+        return int(self.optimizer_context_window or self.context_window)
 
 
 @dataclass(frozen=True)
@@ -67,7 +104,9 @@ class SkillOptConfig:
     epochs: int = 10
     seeds: tuple[int, ...] = (0, 1, 2)
     validation_fractions: tuple[float, ...] = (0.25, 0.5, 0.75, 1.0)
-    train_examples: int = 200
+    # An integer, or "all" for the whole training split every epoch (upstream
+    # SkillOpt's default, train_size: 0).
+    train_examples: int | str = 200
     train_sampling: str = "per_epoch"
     batch_size: int = 40
     accumulation: int = 1
@@ -81,6 +120,12 @@ class SkillOptConfig:
     slow_update_samples: int = 20
     use_slow_update: bool = True
     use_meta_skill: bool = True
+    # Upstream SkillOpt force-accepts slow updates (false). True additionally
+    # gates them on the validation subset, as the v3 HARP protocol did.
+    slow_update_gate: bool = True
+    # "dataset" adds this project's HARP/MATH proposal guidance and JSON
+    # escaping example to optimizer prompts; "none" keeps upstream prompts.
+    proposal_guidance: str = "dataset"
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -108,8 +153,10 @@ class SkillOptConfig:
             raise ValueError("Model names must be unique")
         if len({dataset.name for dataset in converted_datasets}) != len(converted_datasets):
             raise ValueError("Dataset names must be unique")
+        if self.train_examples != "all":
+            _integer("train_examples", self.train_examples)
         for name in (
-            "epochs", "train_examples", "batch_size", "accumulation", "minibatch_size",
+            "epochs", "batch_size", "accumulation", "minibatch_size",
             "merge_batch_size", "workers", "analyst_workers", "learning_rate",
             "min_learning_rate", "slow_update_samples",
         ):
@@ -122,7 +169,9 @@ class SkillOptConfig:
             raise ValueError("lr_scheduler must be cosine or constant")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
-        for name in ("use_slow_update", "use_meta_skill"):
+        if self.proposal_guidance not in PROPOSAL_GUIDANCE_MODES:
+            raise ValueError(f"proposal_guidance must be one of {PROPOSAL_GUIDANCE_MODES}")
+        for name in ("use_slow_update", "use_meta_skill", "slow_update_gate"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
@@ -178,3 +227,10 @@ def load_config(path: str | Path, overrides: Mapping[str, Any] | None = None) ->
         return SkillOptConfig(**raw)
     except TypeError as exc:
         raise ValueError(f"Invalid SkillOpt configuration: {exc}") from exc
+
+
+def samples_per_epoch(config: SkillOptConfig, train_pool_size: int) -> int:
+    """Training examples per epoch: the configured count, or the whole split for "all"."""
+    if config.train_examples == "all":
+        return train_pool_size
+    return min(int(config.train_examples), train_pool_size)

@@ -92,7 +92,8 @@ def proposal_outcomes(rows: Sequence[Mapping[str, Any]]) -> dict:
         selected = [row for row in rows if row.get("record_type") == "update"
                     and (kind == "all" or row.get("update_type", "fast") == kind)]
         counts = {key: 0 for key in ("accepted", "rejected", "tied", "worse", "skipped",
-                                    "unclassified", "cached_candidates", "repeated_candidates")}
+                                    "force_accepted", "unclassified", "cached_candidates",
+                                    "repeated_candidates")}
         hashes = set()
         for row in selected:
             action, score = row.get("action"), row.get("candidate_validation_accuracy")
@@ -100,6 +101,9 @@ def proposal_outcomes(rows: Sequence[Mapping[str, Any]]) -> dict:
                 counts["accepted"] += 1
             elif action and action.startswith("skip"):
                 counts["skipped"] += 1
+            elif action == "force_accept":
+                # Upstream's ungated slow update: no validation decision.
+                counts["force_accepted"] += 1
             elif action == "reject" or score is not None:
                 counts["rejected"] += 1
                 delta = row.get("candidate_validation_delta")

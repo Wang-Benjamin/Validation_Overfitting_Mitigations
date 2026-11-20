@@ -47,7 +47,36 @@ def resolve_model_config(config: Any) -> dict[str, Any]:
     resolved.setdefault("context_window", 32768)
     resolved.setdefault("max_tokens", 4096)
     resolved.setdefault("optimizer_max_tokens", 4096)
+    resolved["optimizer"] = _resolve_optimizer(resolved)
     return resolved
+
+
+def _resolve_optimizer(resolved: dict[str, Any]) -> dict[str, Any] | None:
+    """A separate optimizer endpoint, or None when the target also optimizes."""
+    model = resolved.get("optimizer_model")
+    if not model:
+        return None
+    endpoint = os.getenv(resolved.get("optimizer_api_base_env") or "", "").strip()
+    base = endpoint or resolved.get("optimizer_api_base")
+    if not base:
+        raise ValueError(f"Configure an endpoint for optimizer model {model!r}")
+    key_env = resolved.get("optimizer_api_key_env")
+    key = os.getenv(key_env) if key_env else None
+    if key_env and not key:
+        raise ValueError(f"Optimizer model requires {key_env} to be set")
+    return {
+        "model": str(model), "api_base": str(base).rstrip("/"), "api_key": key or "local",
+        "reasoning_effort": resolved.get("optimizer_reasoning_effort"),
+        "context_window": int(resolved.get("optimizer_context_window") or resolved["context_window"]),
+    }
+
+
+def make_optimizer_client(optimizer: dict[str, Any], timeout: float) -> Any:
+    """OpenAI client for a separate optimizer endpoint (replaced in tests)."""
+    from openai import OpenAI
+
+    return OpenAI(base_url=optimizer["api_base"], api_key=optimizer["api_key"], timeout=timeout,
+                  max_retries=0, default_headers={"User-Agent": "SkillOpt"})
 
 
 class CachedBackend:
@@ -64,6 +93,28 @@ class CachedBackend:
         self._request_locks: dict[str, threading.Lock] = {}
         self._count_cache: dict[str, int] = {}
         self._errors: list[Exception] = []
+        self.optimizer = self.config.get("optimizer")
+        self._optimizer_client = None
+
+    def _external(self, role: str) -> bool:
+        return role == "optimizer" and self.optimizer is not None
+
+    def _prepare(self, messages: list[dict], role: str) -> list[dict]:
+        if self.config.get("proposal_guidance", "dataset") == "none":
+            return messages
+        return prepare_optimizer_messages(messages, role=role, dataset=self.config.get("dataset_name", "harp"))
+
+    def _client(self, role: str) -> Any:
+        if not self._external(role):
+            return self.module._get_client(role)
+        with self._lock:
+            if self._optimizer_client is None:
+                self._optimizer_client = make_optimizer_client(
+                    self.optimizer, float(self.config.get("api_timeout", 300)))
+            return self._optimizer_client
+
+    def _context_window(self, role: str) -> int:
+        return int(self.optimizer["context_window"] if self._external(role) else self.config["context_window"])
 
     def check_errors(self) -> None:
         """Rethrow transport/response failures that upstream helpers may swallow."""
@@ -108,10 +159,10 @@ class CachedBackend:
 
     def ensure_budget(self, messages: list[dict], max_tokens: int | None = None,
                       *, role: str = "optimizer", tools: Any = None) -> int:
-        messages = prepare_optimizer_messages(messages, role=role, dataset=self.config.get("dataset_name", "harp"))
+        messages = self._prepare(messages, role)
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         return ensure_budget(messages, count=self.count_messages,
-                             context_window=int(self.config["context_window"]),
+                             context_window=self._context_window(role),
                              max_tokens=min(int(max_tokens or cap), cap), tools=tools)
 
     def chat_messages(self, *args: Any, **kwargs: Any) -> tuple[Any, dict]:
@@ -124,53 +175,65 @@ class CachedBackend:
 
     def _correction_request(self, request: dict, invalid: dict, *, tools: Any = None) -> tuple[dict, int]:
         """Fit feedback without dropping original evidence or overflowing context."""
+        cap_key = "max_completion_tokens" if "max_completion_tokens" in request else "max_tokens"
         for detail_chars in (768, 256, 0):
             messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars)
             try:
-                tokens = self.ensure_budget(messages, request["max_tokens"], tools=tools)
+                tokens = self.ensure_budget(messages, request[cap_key], tools=tools)
             except ContextBudgetError:
                 continue
             return {**request, "messages": messages}, tokens
         # A packed prompt may leave no room for feedback. Prefer a small,
         # explicitly recorded completion-cap reduction to changing its evidence.
         tokens = self.count_messages(messages, tools=tools)
-        available = int(self.config["context_window"]) - tokens
-        if available < min(256, request["max_tokens"]):
+        available = self._context_window("optimizer") - tokens
+        if available < min(256, request[cap_key]):
             raise ContextBudgetError(
                 "Optimizer correction cannot fit its feedback and completion while retaining "
                 "the original evidence. Increase context_window or reduce evidence batches; "
                 "the invalid response is archived and the checkpoint remains resumable."
             )
-        return {**request, "messages": messages, "max_tokens": min(request["max_tokens"], available)}, tokens
+        return {**request, "messages": messages, cap_key: min(request[cap_key], available)}, tokens
 
     def _chat_messages(self, messages: list[dict[str, Any]], max_completion_tokens: int,
                       retries: int, stage: str, *, role: str,
                       tools: Any = None, tool_choice: Any = None,
                       return_message: bool = False, deployment: str | None = None,
                       timeout: float | None = None) -> tuple[Any, dict]:
-        messages = prepare_optimizer_messages(messages, role=role, dataset=self.config.get("dataset_name", "harp"))
+        messages = self._prepare(messages, role)
         cap = int(self.config["optimizer_max_tokens"] if role == "optimizer" else self.config["max_tokens"])
         max_tokens = min(int(max_completion_tokens), cap)
-        temperature = float(self.config.get("proposer_temperature", 0.7) if role == "optimizer"
-                            else self.config.get("solver_temperature", 0.0))
-        request: dict[str, Any] = {
-            "model": (deployment or self.config["model"]).removeprefix("openai/"),
-            "messages": messages, "max_tokens": max_tokens,
-            "temperature": temperature, "seed": self.seed,
-        }
-        # Qwen3's default thinking mode consumes the output budget before JSON.
-        if "qwen" in str(request["model"]).lower():
-            request["extra_body"] = {"chat_template_kwargs": {
-                "enable_thinking": bool(self.config.get("enable_thinking", False))}}
-        if role == "optimizer" and stage == "preflight_optimizer_grammar":
-            request["extra_body"] = constrained_extra_body(request.get("extra_body"))
+        external = self._external(role)
+        request: dict[str, Any]
+        if external:
+            # Upstream SkillOpt's request form for reasoning models such as
+            # gpt-5.5: no temperature or seed; effort only without tools.
+            request = {"model": self.optimizer["model"], "messages": messages,
+                       "max_completion_tokens": max_tokens}
+            if self.optimizer.get("reasoning_effort") and not tools:
+                request["reasoning_effort"] = self.optimizer["reasoning_effort"]
+        else:
+            temperature = float(self.config.get("proposer_temperature", 0.7) if role == "optimizer"
+                                else self.config.get("solver_temperature", 0.0))
+            request = {
+                "model": (deployment or self.config["model"]).removeprefix("openai/"),
+                "messages": messages, "max_tokens": max_tokens,
+                "temperature": temperature, "seed": self.seed,
+            }
+            # Qwen3's default thinking mode consumes the output budget before JSON.
+            if "qwen" in str(request["model"]).lower():
+                request["extra_body"] = {"chat_template_kwargs": {
+                    "enable_thinking": bool(self.config.get("enable_thinking", False))}}
+            if role == "optimizer" and stage == "preflight_optimizer_grammar":
+                request["extra_body"] = constrained_extra_body(request.get("extra_body"))
         if tools:
             request["tools"] = tools
             if tool_choice is not None:
                 request["tool_choice"] = tool_choice
         request["timeout"] = timeout or self.config.get("api_timeout", 300)
         identity = {"operation": self.operation_identity, "stage": stage, "role": role,
-                    "base_url": self.config["api_base"], "request": request}
+                    "base_url": self.optimizer["api_base"] if external else self.config["api_base"],
+                    "request": request}
         key = hashlib.sha256(_json_bytes(identity)).hexdigest()
         path = self.run_dir / "calls" / key[:2] / f"{key}.json"
         with self._lock:
@@ -216,7 +279,7 @@ class CachedBackend:
                 prompt_tokens = self.ensure_budget(messages, max_tokens, role=role, tools=tools)
                 if self.module is None:
                     raise RuntimeError("CachedBackend must be installed with backend_session before live calls")
-                client = self.module._get_client(role)
+                client = self._client(role)
                 invalid_budget = max(1, int(self.config.get("api_retries", 3)) + 1) if role == "optimizer" else 1
                 attempt_index = next_attempt()
                 previous_invalid = None
@@ -228,11 +291,14 @@ class CachedBackend:
                     actual_request = dict(request)
                     if previous_invalid is not None:
                         actual_request, prompt_tokens = self._correction_request(request, previous_invalid, tools=tools)
-                        actual_request["extra_body"] = constrained_extra_body(actual_request.get("extra_body"))
+                        if not external:
+                            # vLLM grammar decoding; hosted optimizers are retried
+                            # with the same error feedback, unconstrained.
+                            actual_request["extra_body"] = constrained_extra_body(actual_request.get("extra_body"))
                         print(f"  [optimizer recovery] {self.operation_identity}/{stage}: "
                               f"correcting invalid attempt {previous_invalid['optimizer_attempt']} "
                               f"(response {response_attempt + 1}/{invalid_budget})", flush=True)
-                    if role == "optimizer" and attempt_index:
+                    if role == "optimizer" and attempt_index and not external:
                         # Keep the reusable key stable while ensuring invalid output
                         # is not deterministically sampled again after a restart.
                         offset = 1 + int(key[:8], 16) % (2**30)
@@ -259,7 +325,8 @@ class CachedBackend:
                                 record["optimizer_recovery_version"] = OPTIMIZER_RECOVERY_VERSION
                                 record["correction_of_attempt"] = (
                                     previous_invalid["optimizer_attempt"] if previous_invalid is not None else None)
-                                record["completion_budget_reduced"] = actual_request["max_tokens"] < max_tokens
+                                record["completion_budget_reduced"] = actual_request.get(
+                                    "max_completion_tokens", actual_request.get("max_tokens", max_tokens)) < max_tokens
                                 if "structured_outputs" in actual_request.get("extra_body", {}):
                                     record["optimizer_grammar_version"] = GRAMMAR_VERSION
                             self.module.tracker.record(stage, usage["prompt_tokens"], usage["completion_tokens"])
@@ -352,13 +419,17 @@ class CachedBackend:
             chat_target(system="Answer briefly.", user="Reply with ready.",
                         max_completion_tokens=16, stage="preflight_target")
         with self.operation("preflight/optimizer"):
+            # Reasoning optimizers spend part of the completion budget thinking.
             answer, usage = chat_optimizer(system="Return only a valid JSON object.",
-                user='Return exactly {"ready": true}.', max_completion_tokens=64,
+                user='Return exactly {"ready": true}.',
+                max_completion_tokens=64 if self.optimizer is None else 2048,
                 stage="preflight_optimizer")
-        with self.operation("preflight/optimizer_grammar"):
-            chat_optimizer(system="Return only a valid JSON object.",
-                user='Return exactly {"ready": true}.', max_completion_tokens=64,
-                stage="preflight_optimizer_grammar")
+        if self.optimizer is None:
+            # Grammar-constrained corrections are a vLLM feature of the local optimizer.
+            with self.operation("preflight/optimizer_grammar"):
+                chat_optimizer(system="Return only a valid JSON object.",
+                    user='Return exactly {"ready": true}.', max_completion_tokens=64,
+                    stage="preflight_optimizer_grammar")
         try:
             parsed = json.loads(answer)
             if parsed != {"ready": True}:
@@ -369,7 +440,8 @@ class CachedBackend:
         result = {"model": self.config["model"], "available_models": available,
                   "tokenizer_source": self.token_counter.source,
                   "context_window": self.config["context_window"], "optimizer_json": True,
-                  "optimizer_grammar_version": GRAMMAR_VERSION}
+                  "optimizer_model": self.optimizer["model"] if self.optimizer else self.config["model"],
+                  "optimizer_grammar_version": GRAMMAR_VERSION if self.optimizer is None else None}
         _atomic_write(self.run_dir / "preflight.json", _json_bytes(result))
         return result
 
