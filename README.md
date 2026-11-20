@@ -310,7 +310,9 @@ unchanged in `datasets/livemath_split.json` (train 35, validation 17, test
 shuffling, epoch order and sampling. Target requests use upstream's form
 (`model`, `messages`, `max_tokens`), so Qwen3.5's own defaults apply: thinking
 on and its recommended sampling. The optimizer is `gpt-5.5`, as in the
-upstream-aligned configs above. Results go to `results_v9/`.
+upstream-aligned configs above, reached through OpenRouter
+(`openai/gpt-5.5`; the OpenRouter key goes in the optimizer key file).
+Results go to `results_v9/`.
 
 ```bash
 bash scripts/server/qwen35_livemath.sh setup   # once: conda env with vLLM >= 0.17

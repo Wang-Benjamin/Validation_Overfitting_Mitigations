@@ -78,7 +78,8 @@ def test_livemath_config():
     config = load_config(ROOT / "configs" / "skillopt_livemath.yaml")
     model = config.models[0]
     assert (model.model, model.max_tokens, model.target_request) == ("openai/Qwen/Qwen3.5-4B", 16384, "upstream")
-    assert (model.optimizer_model, model.optimizer_reasoning_effort) == ("gpt-5.5", "medium")
+    assert (model.optimizer_model, model.optimizer_reasoning_effort) == ("openai/gpt-5.5", "medium")
+    assert model.optimizer_api_base == "https://openrouter.ai/api/v1"
     assert config.datasets[0].name == "livemath" and config.validation_fractions == (1.0,)
     assert (config.epochs, config.train_examples, config.batch_size, config.learning_rate) == (4, "all", 40, 4)
     assert not config.slow_update_gate and config.proposal_guidance == "none"

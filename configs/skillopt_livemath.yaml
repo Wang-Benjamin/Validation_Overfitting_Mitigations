@@ -19,8 +19,11 @@ models:
     # The vLLM reasoning parser keeps the thinking out of the graded answer.
     target_request: upstream
     enable_thinking: true
-    optimizer_model: gpt-5.5
-    optimizer_api_base: https://api.openai.com/v1
+    # gpt-5.5 through OpenRouter (OpenAI-compatible; it accepts upstream's
+    # max_completion_tokens and reasoning_effort). For OpenAI directly use
+    # optimizer_model: gpt-5.5 with https://api.openai.com/v1.
+    optimizer_model: openai/gpt-5.5
+    optimizer_api_base: https://openrouter.ai/api/v1
     optimizer_api_base_env: OPTIMIZER_API_BASE
     optimizer_api_key_env: OPTIMIZER_API_KEY
     optimizer_reasoning_effort: medium
