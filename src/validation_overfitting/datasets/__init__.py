@@ -14,17 +14,20 @@ from typing import Any, Mapping
 from .base import Dataset, DatasetBundle, Example
 from .harp import HarpDataset
 from .math import MathDataset
+from .livemath import LiveMathDataset
 from .splits import _assert_disjoint
 
 
 REGISTRY: dict[str, Dataset] = {
-    dataset.name: dataset for dataset in (HarpDataset(), MathDataset())
+    dataset.name: dataset for dataset in (HarpDataset(), MathDataset(), LiveMathDataset())
 }
 
 # Accepted spellings after lowercasing and removing non-alphanumerics.
 ALIASES = {
     "harp": "harp",
     "math": "math",
+    "livemath": "livemath",
+    "livemathematicianbench": "livemath",
 }
 
 
@@ -36,8 +39,8 @@ def load_dataset_bundle(
 ) -> DatasetBundle:
     """Load one dataset and make fixed, disjoint splits.
 
-    ``name`` accepts ``harp`` and ``math`` (with punctuation variants). Both use a seeded
-    70/15/15 split that keeps one test split per ``split_seed``.
+    ``harp`` and ``math`` use a seeded 70/15/15 split. ``livemath`` (also
+    ``LiveMathematicianBench``) preserves SkillOpt's released 35/17/125 ID split.
     ``rows_by_split`` bypasses the download and accepts split-shaped rows.
     Remaining ``options`` go to the dataset's loader:
     ``source_url``, ``sha256``, ``split_seed``.

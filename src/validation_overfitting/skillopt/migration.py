@@ -28,6 +28,8 @@ _PRE_POOLED_IMPLEMENTATION = "7619782e96d808f72fdf1d349d227cc478d1e76fd0087f1ce0
 _PRE_POOLED_TRAINER = "e85b953376b9ee7fc0b5d0779100516b434a429a376583e51d55571b0c6db195"
 _PRE_COMPLETION_IMPLEMENTATION = "7b1cc7219afad1df616577f5417b065e1a430d6de5fde8d138daa7755fd689ed"
 _PRE_COMPLETION_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535e747cfb7594"
+# LiveMath adds an opt-in adapter; HARP/MATH requests and trainer are unchanged.
+_PRE_LIVEMATH_IMPLEMENTATION = "4b38fe9cf641540a270144e38a08042ceb9672a295fec34c139e7d7d49637db1"
 
 
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
@@ -43,13 +45,23 @@ def _completion_adoption(run_dir: Path, existing: dict, settings: dict) -> dict 
     if ("optimizer_completion_recovery_version" in existing
             or settings.get("optimizer_completion_recovery_version") != COMPLETION_RECOVERY_VERSION):
         return None
-    return {
+    adoption = {
         "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
         "original_config_sha256": hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest(),
         "previous_implementation_sha256": existing.get("implementation_sha256"),
         "implementation_sha256": settings["implementation_sha256"],
         "trainer_sha256": settings["trainer_sha256"],
     }
+    record = run_dir / COMPLETION_RECOVERY_RECORD
+    if record.exists() and settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER:
+        saved = json.loads(record.read_text())
+        if (isinstance(saved, dict)
+                and saved.get("implementation_sha256") == _PRE_LIVEMATH_IMPLEMENTATION
+                and saved.get("trainer_sha256") == _PRE_COMPLETION_TRAINER):
+            # Keep a previously adopted recovery record immutable. The caller
+            # still validates its config hash, settings, and checkpoint position.
+            adoption["implementation_sha256"] = _PRE_LIVEMATH_IMPLEMENTATION
+    return adoption
 
 
 def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
@@ -124,6 +136,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
             (_PRE_HOLDOUT_IMPLEMENTATION, _PRE_HOLDOUT_TRAINER),
             (_PRE_POOLED_IMPLEMENTATION, _PRE_POOLED_TRAINER),
             (_PRE_COMPLETION_IMPLEMENTATION, _PRE_COMPLETION_TRAINER),
+            (_PRE_LIVEMATH_IMPLEMENTATION, _PRE_COMPLETION_TRAINER),
         }
         if isinstance(saved, dict) and (saved.get("implementation_sha256"), saved.get("trainer_sha256")) in known_sources:
             return {**adoption, "implementation_sha256": saved["implementation_sha256"],
@@ -168,7 +181,13 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
         settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER
         and existing == {**settings, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION}
     )
-    if existing != settings and not single_set_pre_holdout and not majority_pre_pooled and not pre_completion:
+    pre_livemath = (
+        settings.get("dataset") in {"harp", "math"}
+        and settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER
+        and existing == {**settings, "implementation_sha256": _PRE_LIVEMATH_IMPLEMENTATION}
+    )
+    if (existing != settings and not single_set_pre_holdout and not majority_pre_pooled
+            and not pre_completion and not pre_livemath):
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD

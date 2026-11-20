@@ -1,0 +1,35 @@
+# LiveMath: exact SkillOpt 35/17/125 split and Qwen3-4B with thinking disabled.
+models:
+  - name: qwen
+    model: openai/Qwen/Qwen3-4B
+    api_base: http://localhost:8000/v1
+    api_base_env: QWEN_API_BASE
+    tokenizer_model: Qwen/Qwen3-4B
+    context_window: 32768
+    max_tokens: 4096
+    optimizer_max_tokens: 4096
+    enable_thinking: false
+
+datasets:
+  - name: livemath
+    split: skillopt_manifest
+    split_seed: 42
+
+epochs: 10
+seeds: [0, 1, 2]
+validation_fractions: [0.25, 0.5, 0.75, 1.0]
+train_examples: 35
+train_sampling: per_epoch
+batch_size: 40
+accumulation: 1
+minibatch_size: 8
+merge_batch_size: 8
+workers: 16
+analyst_workers: 16
+learning_rate: 4
+min_learning_rate: 2
+lr_scheduler: cosine
+slow_update_samples: 20
+use_slow_update: true
+use_meta_skill: true
+output_dir: results_v7

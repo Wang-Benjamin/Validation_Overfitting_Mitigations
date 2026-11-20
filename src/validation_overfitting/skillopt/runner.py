@@ -411,6 +411,7 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
     check_dependency()
     from .adapter import HarpAdapter
     from .math_adapter import MathAdapter
+    from .livemath_adapter import LiveMathAdapter
     from .backend import backend_session
     from ._vendor.trainer import ReflACTTrainer
 
@@ -455,14 +456,15 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
                 plan = extend_plan(run_dir, additional_epochs)
             state = restore_runtime_snapshot(run_dir / "native")
             backend_config = model.public_dict()
-            if dataset.name == "math":
+            if dataset.name != "harp":
                 backend_config["dataset_name"] = dataset.name
             with backend_session(backend_config, run_dir, seed=seed) as backend:
                 if preflight:
                     backend.preflight()
                 flat = native_config(config, model, seed, run_dir, plan)
                 flat["env"] = bundle.name
-                adapter_type = {"harp": HarpAdapter, "math": MathAdapter}[bundle.name]
+                adapter_type = {"harp": HarpAdapter, "math": MathAdapter,
+                                "livemath": LiveMathAdapter}[bundle.name]
                 adapter = adapter_type(bundle, selected_validation, flat, backend)
                 adapter.setup(flat)
                 observer = ExperimentObserver(run_dir, adapter, backend, plot=plot)

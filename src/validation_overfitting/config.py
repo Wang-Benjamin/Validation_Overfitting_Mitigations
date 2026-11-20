@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("harp", "math")
+DATASET_NAMES = ("harp", "math", "livemath")
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
 # error_grounded_v1: map-reduce error ledger plus sampled failed examples
@@ -72,20 +72,29 @@ class DatasetConfig:
     sha256: str | None = None
     split: str | None = None
     stratify_by: tuple[str, ...] | None = None
-    split_seed: int = 0
+    split_seed: int | None = None
 
     def __post_init__(self) -> None:
         if self.name not in DATASET_NAMES:
             raise ValueError(f"Unknown dataset name: {self.name}")
+        if self.split_seed is None:
+            object.__setattr__(self, "split_seed", 42 if self.name == "livemath" else 0)
         if self.stratify_by is not None and not isinstance(self.stratify_by, tuple):
             object.__setattr__(self, "stratify_by", tuple(self.stratify_by))
         if isinstance(self.split_seed, bool) or not isinstance(self.split_seed, int):
             raise ValueError("split_seed must be an integer")
         if (self.source_url is None) != (self.sha256 is None):
             raise ValueError(f"{self.name.upper()} needs both source_url and sha256, or neither for the built-in pin")
-        if self.split not in (None, "stratified_70_15_15"):
+        if self.name == "livemath":
+            if self.split not in (None, "skillopt_manifest"):
+                raise ValueError("LIVEMATH supports only split: skillopt_manifest")
+            if self.stratify_by not in (None, ("theorem_type",)):
+                raise ValueError("LIVEMATH supports only stratify_by: [theorem_type]")
+            if self.split_seed != 42:
+                raise ValueError("LIVEMATH uses SkillOpt's fixed split_seed: 42")
+        elif self.split not in (None, "stratified_70_15_15"):
             raise ValueError(f"{self.name.upper()} supports only split: stratified_70_15_15")
-        if self.stratify_by not in (None, ("level", "subject")):
+        if self.name != "livemath" and self.stratify_by not in (None, ("level", "subject")):
             raise ValueError(f"{self.name.upper()} supports only stratify_by: [level, subject]")
 
     def loader_options(self) -> dict[str, Any]:

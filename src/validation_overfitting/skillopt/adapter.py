@@ -105,6 +105,8 @@ class HarpEnvironment(list):
 
 
 class HarpAdapter(EnvAdapter):
+    instruction = INSTRUCTION
+
     def __init__(self, bundle: DatasetBundle, validation_examples: Sequence[Example],
                  config: dict, backend: Any = None) -> None:
         self.config = dict(config)
@@ -144,7 +146,7 @@ class HarpAdapter(EnvAdapter):
 
         items = list(env_manager)
         root = Path(out_dir)
-        system = INSTRUCTION + ("\n\nCurrent skill:\n" + skill_content if skill_content else "")
+        system = self.instruction + ("\n\nCurrent skill:\n" + skill_content if skill_content else "")
         operation = getattr(self.backend, "operation_identity", "rollout")
 
         def predict(item: dict) -> tuple[str, dict]:

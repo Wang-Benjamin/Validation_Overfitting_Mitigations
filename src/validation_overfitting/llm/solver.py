@@ -11,18 +11,22 @@ from contextlib import nullcontext
 from typing import Any, Callable
 
 from ..datasets.harp import INSTRUCTION as _HARP_INSTRUCTION
+from ..datasets.livemath import INSTRUCTION as _LIVEMATH_INSTRUCTION
 from ..optimization.prompts import _SOLVER_INSTRUCTIONS
 from .client import _read_output, _require_dspy
 
 
 _DOMAIN_INSTRUCTIONS = {
     "math": _HARP_INSTRUCTION,
+    "livemath": _LIVEMATH_INSTRUCTION,
 }
 
 
 _DOMAIN_ALIASES = {
     "harp": "math",
     "math": "math",
+    "livemath": "livemath",
+    "livemathematicianbench": "livemath",
 }
 
 

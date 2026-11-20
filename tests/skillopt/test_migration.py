@@ -160,3 +160,54 @@ def test_completion_recovery_adoption_preserves_pooled_run_and_records_checkpoin
         with pytest.raises(ValueError):
             check_run_settings(tmp_path, {**current, **change})
         assert snapshot(tmp_path) == after
+
+
+@pytest.mark.parametrize("dataset", ["harp", "math"])
+@pytest.mark.parametrize("pooled", [False, True])
+def test_livemath_addition_preserves_existing_runs_without_changing_artifacts(tmp_path, dataset, pooled):
+    from validation_overfitting.skillopt.migration import _PRE_LIVEMATH_IMPLEMENTATION, _PRE_COMPLETION_TRAINER
+    from validation_overfitting.skillopt.recovery import COMPLETION_RECOVERY_VERSION
+    protocol = dataset + "_skillopt_v3_text_integrity"
+    if pooled:
+        protocol += "_multi_holdout_3_stratified_majority_pooled_v1"
+    current = {**settings(), "protocol": protocol, "dataset": dataset,
+               "trainer_sha256": _PRE_COMPLETION_TRAINER,
+               "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION,
+               "training": {"validation_holdouts": 3 if pooled else 1,
+                            "validation_holdout_strategy": "majority_pooled" if pooled else "majority"}}
+    saved = {**current, "implementation_sha256": _PRE_LIVEMATH_IMPLEMENTATION}
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    before = snapshot(tmp_path)
+    prepare_run(tmp_path, current)
+    check_run_settings(tmp_path, current)
+    assert snapshot(tmp_path) == before
+    for changed in ({"model": "other"}, {"trainer_sha256": "unknown"}):
+        with pytest.raises(ValueError):
+            prepare_run(tmp_path, {**current, **changed})
+        assert snapshot(tmp_path) == before
+    (tmp_path / "config.json").write_text(json.dumps({**saved, "implementation_sha256": "unknown-source"}))
+    with pytest.raises(ValueError):
+        check_run_settings(tmp_path, current)
+
+
+def test_livemath_addition_preserves_previously_adopted_completion_record(tmp_path):
+    from validation_overfitting.skillopt.migration import (
+        _PRE_COMPLETION_IMPLEMENTATION, _PRE_LIVEMATH_IMPLEMENTATION, _PRE_COMPLETION_TRAINER,
+    )
+    from validation_overfitting.skillopt.recovery import COMPLETION_RECOVERY_RECORD, COMPLETION_RECOVERY_VERSION
+    previous = {**settings(), "dataset": "harp", "trainer_sha256": _PRE_COMPLETION_TRAINER,
+                "implementation_sha256": _PRE_LIVEMATH_IMPLEMENTATION,
+                "optimizer_completion_recovery_version": COMPLETION_RECOVERY_VERSION}
+    original = {**previous, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION}
+    original.pop("optimizer_completion_recovery_version")
+    (tmp_path / "config.json").write_text(json.dumps(original))
+    prepare_run(tmp_path, previous)
+    before = snapshot(tmp_path)
+    current = {**previous, "implementation_sha256": "current-source"}
+    prepare_run(tmp_path, current)
+    assert snapshot(tmp_path) == before
+    record = json.loads((tmp_path / COMPLETION_RECOVERY_RECORD).read_text())
+    record["original_config_sha256"] = "corrupted"
+    (tmp_path / COMPLETION_RECOVERY_RECORD).write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="recovery settings differ"):
+        check_run_settings(tmp_path, current)

@@ -5,7 +5,7 @@ skill document for a frozen language model. It records training, validation,
 and held-out test accuracy, and the false-acceptance rate (FAR). No model weights
 are updated.
 
-The supported datasets are **HARP** and **MATH**. Two experiment engines are available:
+The supported datasets are **HARP**, **MATH**, and **LiveMath**. Two experiment engines are available:
 
 | Engine | Optimization process | Default output |
 | --- | --- | --- |
@@ -235,6 +235,54 @@ resume, and reporting are reused. MATH adds source/answer normalization and
 dataset-specific optimizer wording. No additional answer-rewriting model is introduced.
 Outputs are under `results_v7/math/skillopt/qwen/`, with protocol
 `math_skillopt_v3_text_integrity`, separate from HARP results.
+
+## LiveMath with Qwen3-4B
+
+The [LiveMath adapter](src/validation_overfitting/datasets/livemath.py) uses the
+exact ordered IDs from [SkillOpt's released manifest](https://github.com/microsoft/SkillOpt/blob/1a44050fc53aa4938a7a3927b6cca550491bfe51/data/livemathematicianbench_id_split/split_manifest.json)
+at the pinned trainer commit: **35 train / 17 validation / 125 test**, with
+split seed 42. All run seeds preserve this membership. The source is
+[LiveMathematicianBench](https://huggingface.co/datasets/LiveMathematicianBench/LiveMathematicianBench)
+revision `b72450f6ce96c26158d64d945a5d31ef7727be41`, covering November 2025
+through February 2026. Each monthly JSON file is verified by SHA-256. The
+[packaged manifest](src/validation_overfitting/datasets/manifests/livemath_skillopt.json)
+records the source pins and complete split IDs. Missing, extra, or duplicate
+source IDs fail loading.
+
+```bash
+validation-overfitting skillopt estimate --config configs/skillopt_livemath.yaml \
+  --model qwen --dataset livemath --seed 0 --validation-fraction 1.0
+CONFIG=configs/skillopt_livemath.yaml bash scripts/server/skillopt.sh run \
+  --model qwen --dataset livemath --seed 0 --validation-fraction 1.0
+
+# Three validation holdouts, using all 17 released validation examples.
+CONFIG=configs/skillopt_livemath_multi_holdout.yaml bash scripts/server/skillopt.sh run \
+  --model qwen --dataset livemath --seed 0
+```
+
+Both configurations use `Qwen/Qwen3-4B` with thinking disabled and require the
+existing Qwen endpoint. The standard configuration supports validation
+fractions 0.25, 0.5, 0.75, and 1.0. The ensemble configuration uses the full
+validation split, partitioned into **6 / 6 / 5** examples by theorem type. Its
+`majority_pooled` gate requires strict improvement on at least two holdouts
+and an increase in total validation examples solved. Both run for 10 epochs,
+using all 35 training examples each epoch. Use the same config and selection
+flags for `estimate`, `status`, `resume`, and `extend`. For one small training
+batch, use `configs/skillopt_livemath_smoke.yaml`; it still evaluates all 17
+validation and 125 test examples.
+
+The adapter reconstructs the correct option stored separately from the
+distractors, then shuffles choices with SkillOpt's per-item algorithm and a
+fixed seed of 42. Choice order stays identical across run seeds, candidates,
+and repeated evaluations. Solver prompts contain only the question and choices;
+the theorem and proof sketch are private training references. Answers use
+`<answer>B</answer>` tags and SkillOpt's choice-label grader, including its
+last-tag, last-line, option-text, and first-token fallbacks. Test feedback
+remains outside optimization and acceptance.
+
+Standard outputs go under `results_v7/livemath/skillopt/qwen/`; the ensemble
+adds `holdouts_3_majority_pooled/`. Each run records the dataset source, ordered
+split IDs and hashes, and selected validation/holdout IDs in `manifest.json`.
 
 ## HARP protocol and metrics
 

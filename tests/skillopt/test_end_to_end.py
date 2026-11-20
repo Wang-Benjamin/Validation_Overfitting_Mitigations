@@ -23,16 +23,18 @@ from validation_overfitting.skillopt.recovery import RECOVERY_MARKER
 
 @pytest.mark.parametrize("served_model", ["Meta-Llama-3-8B", "Qwen/Qwen3-4B", "DeepSeek-V2-Lite"])
 @pytest.mark.parametrize("inject_corruption", [False, True, "until_resume", "missing_quote_until_resume", "slow_length_until_resume"])
-@pytest.mark.parametrize("dataset", ["harp", "math"])
+@pytest.mark.parametrize("dataset", ["harp", "math", "livemath"])
 def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_model, inject_corruption, dataset):
     secret = "fixture-secret-must-never-enter-artifacts"
     monkeypatch.setenv("OPENAI_API_KEY", secret)
     def examples(split):
         return tuple(Example(
             id=f"{split}/{index}", domain=dataset,
-            task=(f"{split} problem {index}: choose the correct option. (A) 1 (B) 2" if dataset == "harp"
+            task=(f"{split} problem {index}: choose the correct option. (A) 1 (B) 2" if dataset != "math"
                   else f"{split} problem {index}: compute the requested value."),
-            grading_payload=({"format": "choice", "answer": "1", "answer_choice": "A"} if dataset == "harp"
+            grading_payload=({"format": "choice", "answer": "1", "answer_choice": "A",
+                              "choices": [{"label": "A", "text": "1"}, {"label": "B", "text": "2"}]}
+                             if dataset != "math"
                              else {"format": "expression", "answer": "1"}),
             category="level_1/algebra",
             private_metadata={"reference_solutions": ["TRAINING_ONLY_SOLUTION"]} if split == "train" else {},
@@ -85,6 +87,9 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         else:
             system = request["messages"][0]["content"]
             right, wrong = (r"\boxed{A}", r"\boxed{B}") if dataset == "harp" else (r"\boxed{1}", r"\boxed{2}")
+            if dataset == "livemath":
+                right, wrong = "<answer>A</answer>", "<answer>B</answer>"
+                assert "<answer>" in system and "\\boxed" not in system.split("Current skill:")[0]
             content = right if "CHECK:" in system and not user.startswith("test") else wrong
         raw = {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish_reason}],
                "usage": {"prompt_tokens": 20, "completion_tokens": 20, "total_tokens": 40}}
@@ -102,6 +107,8 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         datasets=(DatasetConfig(dataset),), seeds=(0,), validation_fractions=(1.0,),
         epochs=2, train_examples=4, batch_size=2, minibatch_size=1, workers=2, analyst_workers=2,
         slow_update_samples=2, output_dir=str(tmp_path),
+        validation_holdouts=3 if dataset == "livemath" else 1,
+        validation_holdout_strategy="majority_pooled" if dataset == "livemath" else "majority",
     )
     if blocked:
         expected = ("finish_reason='length'" if inject_corruption == "slow_length_until_resume" else
@@ -145,7 +152,8 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
             assert "grammar" in request["extra_body"]["structured_outputs"]
     assert all("test problem" not in content and "validation problem" not in content for content in optimizer_inputs)
     assert any("TRAINING_ONLY_SOLUTION" in content for content in optimizer_inputs)
-    assert any(f"{dataset.upper()} competition mathematics" in content for content in optimizer_inputs)
+    expected_guidance = "LiveMath research mathematics" if dataset == "livemath" else f"{dataset.upper()} competition mathematics"
+    assert any(expected_guidance in content for content in optimizer_inputs)
     assert all(f"For {dataset.upper()} proposals," in content for content in optimizer_inputs)
     settings = json.loads(next(tmp_path.glob("**/config.json")).read_text())
     assert settings["dataset"] == dataset and settings["protocol"].startswith(dataset + "_skillopt_")

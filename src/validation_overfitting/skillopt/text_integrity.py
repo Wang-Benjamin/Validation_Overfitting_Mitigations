@@ -42,6 +42,10 @@ def prepare_optimizer_messages(messages: list[dict], *, role: str = "optimizer",
         return messages
     prepared = [dict(message) for message in messages]
     instructions = OPTIMIZER_INSTRUCTIONS.replace("For HARP proposals,", f"For {dataset.upper()} proposals,")
+    if dataset == "livemath":
+        instructions = instructions.replace(_EXAMPLE, json.dumps({"content": "End with <answer>A</answer>."}))
+        instructions = instructions.replace("Boxed-answer formatting is already required:",
+                                            "Answer-tag formatting is already required:")
     for message in prepared:
         if message.get("role") == "system" and isinstance(message.get("content"), str):
             message["content"] += "\n\n" + instructions
