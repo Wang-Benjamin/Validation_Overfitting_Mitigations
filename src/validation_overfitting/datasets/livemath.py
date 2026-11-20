@@ -3,7 +3,7 @@
 The four monthly ``qa_<month>_final.json`` files are downloaded from the
 Hugging Face dataset at a fixed revision (an immutable commit). Their SHA-256
 is recorded in the bundle metadata and checked against
-``LIVEMATH_SHA256`` when that pin is filled in. Rows are normalized by
+``LIVEMATH_SHA256``. Rows are normalized by
 upstream SkillOpt's own loader, so items are byte-for-byte what its
 ``livemathematicianbench`` environment uses.
 
@@ -35,8 +35,13 @@ LIVEMATH_FILES = (
     "data/202601/qa_202601_final.json",
     "data/202602/qa_202602_final.json",
 )
-# Optional content pins, filled in after the first verified download.
-LIVEMATH_SHA256: dict[str, str] = {}
+# Content of the four files at LIVEMATH_REVISION (first verified download).
+LIVEMATH_SHA256: dict[str, str] = {
+    "data/202511/qa_202511_final.json": "5dafc9d65c0b593a7f3be5fc62fb7ad741bccff51f22c1fce5baa2564a0b24ea",
+    "data/202512/qa_202512_final.json": "e54b5300763db319f36efd4ddc4ee97f24da1381d9de9d0a71ea815429548561",
+    "data/202601/qa_202601_final.json": "15b36733086c9a348f8e3227f31a411819dfeeaee5196d618a02ce714ca29027",
+    "data/202602/qa_202602_final.json": "39092b91f0045b689522d8ddcc3188ea24c33d590da79826ef7f036c71e52611",
+}
 SPLIT_FILE = Path(__file__).with_name("livemath_split.json")
 SPLIT_NAMES = {"train": "train", "validation": "val", "test": "test"}
 
