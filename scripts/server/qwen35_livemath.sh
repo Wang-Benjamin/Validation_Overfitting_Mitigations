@@ -5,6 +5,7 @@
 #   bash scripts/server/qwen35_livemath.sh start        # serve Qwen3.5-4B in tmux session vllm
 #   bash scripts/server/qwen35_livemath.sh data         # download the benchmark (HF_TOKEN if gated)
 #   bash scripts/server/qwen35_livemath.sh run 0        # SkillOpt run, seed 0 (also resumes it)
+#   bash scripts/server/qwen35_livemath.sh extend 0 8   # 8 more epochs on the completed seed-0 run
 #   bash scripts/server/qwen35_livemath.sh status 0
 # The gpt-5.5 key is read from ~/.config/validation_overfitting/optimizer_api_key
 # (or OPTIMIZER_API_KEY_FILE) inside the run window, never from the command line.
@@ -86,6 +87,26 @@ print(bundle.metadata["source_sha256"])'
     seed="$1"; shift
     vllm_ready || { echo "vLLM is not running; use: $0 start" >&2; exit 1; }
     start_run "$MODEL_NAME" livemath "$seed" 1.0 "$@"
+    ;;
+  extend)
+    [ "$#" -eq 2 ] || { echo "Usage: $0 extend <seed> <additional epochs>" >&2; exit 2; }
+    vllm_ready || { echo "vLLM is not running; use: $0 start" >&2; exit 1; }
+    seed="$1"; more="$2"
+    name="$(run_window_name "$MODEL_NAME" livemath "$seed" 1.0)"
+    key_file="${OPTIMIZER_API_KEY_FILE:-$HOME/.config/validation_overfitting/optimizer_api_key}"
+    # The key is read inside the window, so it never appears in the command.
+    command="cd '$REPO' && env OPENAI_API_KEY='$API_KEY' QWEN_API_BASE='http://localhost:$PORT/v1' \
+OPTIMIZER_API_KEY=\"\$(cat '$key_file')\" PYTHONUNBUFFERED=1 \
+'$VO_VENV/bin/validation-overfitting' skillopt extend --config '$CONFIG' --model '$MODEL_NAME' \
+--dataset livemath --seed '$seed' --validation-fraction 1.0 --additional-epochs '$more' \
+2>&1 | tee -a '$LOG_DIR/$name.log'"
+    if tmux_has_session exp; then
+      "$TMUX_BIN" list-windows -t exp -F '#{window_name}' | grep -qx "$name" && act "$TMUX_BIN" kill-window -t "exp:$name"
+      act "$TMUX_BIN" new-window -d -t exp -n "$name" "$command"
+    else
+      act "$TMUX_BIN" new-session -d -s exp -n "$name" "$command"
+    fi
+    echo "extending $name by $more epochs (log: $LOG_DIR/$name.log); if it stops, '$0 run $seed' resumes to the new target"
     ;;
   status)
     [ "$#" -eq 1 ] || { echo "Usage: $0 status <seed>" >&2; exit 2; }
