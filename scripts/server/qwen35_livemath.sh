@@ -28,11 +28,18 @@ action="${1:-}"
 case "$action" in
   setup)
     load_conda
+    [ -x "$VLLM_PREFIX/bin/python" ] || conda create -y -p "$VLLM_PREFIX" python=3.12
     if [ ! -x "$VLLM_PREFIX/bin/vllm" ]; then
-      conda create -y -p "$VLLM_PREFIX" python=3.12
-      "$VLLM_PREFIX/bin/pip" install "vllm>=0.17.0"
+      # uv resumes interrupted downloads and picks the PyTorch CUDA build from
+      # the installed driver (auto); set QWEN35_TORCH_BACKEND=cu128 to force one.
+      "$VLLM_PREFIX/bin/pip" install -q uv
+      UV_HTTP_TIMEOUT=300 "$VLLM_PREFIX/bin/uv" pip install --python "$VLLM_PREFIX/bin/python" \
+        "vllm>=0.17.0" --torch-backend="${QWEN35_TORCH_BACKEND:-auto}"
     fi
-    "$VLLM_PREFIX/bin/python" -c 'import vllm; print("vLLM", vllm.__version__)'
+    "$VLLM_PREFIX/bin/python" -c '
+import torch, vllm
+print("vLLM", vllm.__version__, "| torch", torch.__version__, "CUDA", torch.version.cuda,
+      "| GPU usable:", torch.cuda.is_available())'
     ;;
   start)
     if vllm_ready; then
