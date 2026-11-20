@@ -104,3 +104,26 @@ models can still change behavior behind the same endpoint; use versioned model
 IDs and record the served checkpoint separately. The MMLU-Pro repartition and
 BigCodeBench internal splits are designed for this adaptive-selection study,
 not benchmark leaderboard comparison.
+
+## Validation subset rotation (3.2)
+
+After starting Qwen3-4B with `bash scripts/server/02_start_vllm.sh`, create a
+rotation config from the experiment config and launch it from the repository
+root:
+
+```bash
+cp configs/experiment.yaml configs/subset_rotation.yaml
+echo 'validation_sampling: per_epoch' >> configs/subset_rotation.yaml
+CONFIG=configs/subset_rotation.yaml bash scripts/server/03_run.sh harp 0 0.25
+```
+
+This runs 10 epochs. Each epoch draws 25% of the validation pool without
+replacement using the run seed and epoch number. A question can appear in
+multiple epochs. The incumbent and all candidates are scored on the same
+sample, and the history records the sample IDs and incumbent score.
+Results use the `greedy_subset_rotation` method directory. Use the same
+seed and fraction for the fixed-validation comparison.
+
+Compare test accuracy at epoch 0 and epoch 10 for both methods. Within an
+epoch, the validation delta compares scores on the same questions. Across
+epochs, validation scores reflect both skill performance and sample changes.

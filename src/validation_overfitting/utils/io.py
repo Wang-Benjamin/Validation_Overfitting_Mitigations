@@ -38,7 +38,24 @@ def _save_immutable_json(path: Path, value: Mapping[str, Any]) -> Path:
 def _save_immutable_bytes(path: Path, data: bytes) -> Path:
     if path.exists():
         if path.read_bytes() != data:
-            raise ValueError(f"Existing artifact differs from the requested value: {path}")
+            previous = path.read_bytes().splitlines()
+            requested = data.splitlines()
+            difference = f"line counts: saved={len(previous)}, requested={len(requested)}"
+            for number, (before, after) in enumerate(zip(previous, requested), 1):
+                if before == after:
+                    continue
+                try:
+                    left, right = json.loads(before), json.loads(after)
+                    changes = {
+                        key: {"saved": left.get(key), "requested": right.get(key)}
+                        for key in sorted(set(left) | set(right))
+                        if left.get(key) != right.get(key)
+                    }
+                    difference += f"; first changed row={number}, id={left.get('id')}, changes={str(changes)[:2000]}"
+                except (ValueError, AttributeError, TypeError):
+                    difference += f"; first changed line={number}"
+                break
+            raise ValueError(f"Existing artifact differs from the requested value: {path}; {difference}")
         return path
     return _atomic_write(path, data)
 

@@ -1,0 +1,9 @@
+{"checkpoint_files": ["incumbent_validation.answers.jsonl"], "stage": "epoch_001"}
+{"checkpoint_files": ["candidate_00.answers.jsonl", "candidate_00_test.answers.jsonl", "candidate_01.answers.jsonl", "candidate_01_test.answers.jsonl", "candidates.json", "error_tags.jsonl", "incumbent_validation.answers.jsonl", "proposal.json", "train.answers.jsonl"], "stage": "epoch_001"}
+{"checkpoint_files": ["candidate_00.answers.jsonl", "candidate_00_test.answers.jsonl", "candidate_01.answers.jsonl", "candidate_01_test.answers.jsonl", "candidates.json", "error_tags.jsonl", "incumbent_validation.answers.jsonl", "proposal.json", "train.answers.jsonl"], "stage": "epoch_001"}
+{"checkpoint_files": ["candidate_00.answers.jsonl", "candidate_00_test.answers.jsonl", "candidate_01.answers.jsonl", "candidate_01_test.answers.jsonl", "candidates.json", "error_tags.jsonl", "incumbent_validation.answers.jsonl", "proposal.json", "train.answers.jsonl"], "stage": "epoch_001"}
+{"checkpoint_files": ["incumbent_validation.answers.jsonl", "train.answers.jsonl"], "stage": "epoch_005"}
+{"checkpoint_files": ["candidate_00.answers.jsonl", "candidate_00_test.answers.jsonl", "candidates.json", "error_tags.jsonl", "incumbent_validation.answers.jsonl", "proposal.json", "train.answers.jsonl"], "stage": "epoch_005"}
+{"checkpoint_files": ["incumbent_validation.answers.jsonl", "train.answers.jsonl"], "stage": "epoch_006"}
+{"checkpoint_files": ["candidate_00.answers.jsonl", "candidate_00_test.answers.jsonl", "candidate_01.answers.jsonl", "candidate_01_test.answers.jsonl", "candidate_02.answers.jsonl", "candidate_02_test.answers.jsonl", "candidates.json", "error_tags.jsonl", "incumbent_validation.answers.jsonl", "proposal.json", "test.answers.jsonl", "train.answers.jsonl"], "stage": "epoch_006"}
+{"checkpoint_files": ["incumbent_validation.answers.jsonl"], "stage": "epoch_010"}

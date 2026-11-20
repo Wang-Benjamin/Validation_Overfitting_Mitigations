@@ -150,6 +150,7 @@ class ExperimentConfig:
     # split_seed, stratified by level) for analysis only; 0 disables, "all"
     # uses the whole test split.
     candidate_test_examples: int | str = 300
+    validation_sampling: str = "fixed"
 
     def __post_init__(self) -> None:
         if isinstance(self.proposer, dict):
@@ -186,6 +187,8 @@ class ExperimentConfig:
             raise ValueError("train_examples must be a positive integer or null")
         if self.train_sampling not in TRAIN_SAMPLING_MODES:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
+        if self.validation_sampling not in TRAIN_SAMPLING_MODES:
+            raise ValueError("validation_sampling must be 'fixed' or 'per_epoch'")
         if self.candidate_test_examples != "all" and (
             isinstance(self.candidate_test_examples, bool)
             or not isinstance(self.candidate_test_examples, int)

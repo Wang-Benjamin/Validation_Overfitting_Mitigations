@@ -1,0 +1,56 @@
+models:
+- name: llama
+  model: openai/Meta-Llama-3-8B
+  api_base: https://api.openai.com/v1
+  api_base_env: LLAMA_API_BASE
+- name: deepseek
+  model: openai/DeepSeek-V2-Lite
+  api_base_env: DEEPSEEK_API_BASE
+- name: qwen
+  model: openai/Qwen/Qwen3-4B
+  api_base: http://localhost:8000/v1
+  api_base_env: QWEN_API_BASE
+  solver_temperature: 0.7
+- name: qwen3_8b_thinking
+  model: openai/Qwen/Qwen3-8B
+  api_base: http://localhost:8001/v1
+  api_base_env: QWEN3_8B_API_BASE
+  solver_temperature: 0.6
+  proposer_temperature: 0.6
+  max_tokens: 32768
+- name: qwen3_8b_fp8_thinking
+  model: openai/Qwen/Qwen3-8B-FP8
+  api_base: http://localhost:8002/v1
+  api_base_env: QWEN3_8B_FP8_API_BASE
+  solver_temperature: 0.6
+  proposer_temperature: 0.6
+  max_tokens: 32768
+datasets:
+- name: harp
+  source_url: https://raw.githubusercontent.com/aadityasingh/HARP/dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2/HARP_raw.jsonl.zip
+  sha256: f1baeebd14997a9b55f068a2a28ad28230d871d7b540c4ec45fc249886f49614
+  split: stratified_70_15_15
+  stratify_by:
+  - level
+  - subject
+  split_seed: 0
+epochs: 2
+seeds:
+- 0
+validation_fractions:
+- 0.02
+- 1.0
+candidate_count: 1
+proposer_protocol: v3
+output_dir: runs_subset_rotation_smoke
+max_feedback_chars: 24000
+summary_mode: error_tagging
+error_types: configs/error_types.yaml
+acceptance:
+  rule: greedy
+candidate_test_examples: 0
+proposer:
+  min_candidate_chars: 200
+train_examples: 50
+train_sampling: per_epoch
+validation_sampling: per_epoch

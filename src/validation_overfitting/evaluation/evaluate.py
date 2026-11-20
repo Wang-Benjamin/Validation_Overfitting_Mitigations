@@ -76,11 +76,27 @@ def _answer_with_dspy(
         on_answer(gold.private_example.id, answer.strip())
         return True
 
+    # Disable DSPy straggler resubmission for checkpointed evaluations.
+    import importlib
+
+    evaluation_backend = importlib.import_module(dspy.Evaluate.__module__)
+    executor_class = getattr(evaluation_backend, "ParallelExecutor", None)
+    if executor_class is not None and not getattr(executor_class, "_vo_no_resubmission", False):
+        class CheckpointExecutor(executor_class):
+            _vo_no_resubmission = True
+
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                self.timeout = 0
+
+        evaluation_backend.ParallelExecutor = CheckpointExecutor
+
     evaluator = dspy.Evaluate(
         devset=devset,
         metric=metric,
         num_threads=_num_threads(),
         max_errors=0,
+        provide_traceback=True,
         display_progress=False,
         display_table=False,
     )

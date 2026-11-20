@@ -1,0 +1,29 @@
+{
+  "acceptance": {
+    "min_gain": 0.0,
+    "rule": "greedy"
+  },
+  "accepted_epochs": 8,
+  "baseline_test_accuracy": 0.530718954248366,
+  "baseline_validation_accuracy": 0.5260416666666666,
+  "completed_epochs": 10,
+  "cumulative_validation_evaluations": 9024,
+  "dataset": "harp",
+  "far_denominator": 8,
+  "far_numerator": 5,
+  "far_rate": 0.625,
+  "final_test_accuracy": 0.5215686274509804,
+  "final_validation_accuracy": 0.5625,
+  "gain_gap": 0.04560866013071896,
+  "model": "qwen",
+  "seed": 0,
+  "shared_baseline": {
+    "path": "baseline",
+    "sha256": "84b02db3b1be3e6915320d1d274aff023db66c1c4b80b37723ec32a473be9733"
+  },
+  "skill_version": 8,
+  "test_gain": -0.009150326797385588,
+  "validation_fraction": 0.25,
+  "validation_gain": 0.03645833333333337,
+  "validation_size": 192
+}

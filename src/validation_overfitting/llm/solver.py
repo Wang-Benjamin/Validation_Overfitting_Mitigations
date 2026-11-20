@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping
 from ..datasets.harp import INSTRUCTION as _HARP_INSTRUCTION
 from ..evaluation.solution import join_solution
 from ..optimization.prompts import _SOLVER_INSTRUCTIONS
+from ..utils.progress import progress
 from .client import _read_output, _require_dspy
 
 
@@ -71,12 +72,31 @@ def _solver_program(lm: Any, skill: str, domain: str) -> Any:
             if not isinstance(task, str) or not task.strip():
                 raise ValueError("task must be a nonempty string")
             context = dspy.context(lm=lm) if lm is not None else nullcontext()
-            with context:
-                result = self.predictor(
-                    task=task,
-                    skill_document=skill,
-                    domain_instructions=domain_instructions,
-                )
+            from dspy.utils.exceptions import AdapterParseError
+
+            try:
+                with context:
+                    result = self.predictor(
+                        task=task,
+                        skill_document=skill,
+                        domain_instructions=domain_instructions,
+                    )
+            except AdapterParseError as exc:
+                fields = exc.parsed_result
+                if isinstance(fields, Mapping) and "answer" in fields:
+                    raise
+                reasoning = fields.get("reasoning") if isinstance(fields, Mapping) else None
+                progress("solver response could not be parsed with a final answer; grading as incorrect")
+                return dspy.Prediction(answer=join_solution(
+                    reasoning if isinstance(reasoning, str) else None, "No final answer"
+                ))
+            answer = result.get("answer") if isinstance(result, Mapping) else getattr(result, "answer", None)
+            if not isinstance(answer, str) or not answer.strip():
+                reasoning = result.get("reasoning") if isinstance(result, Mapping) else getattr(result, "reasoning", None)
+                progress("solver response has an empty final answer; grading as incorrect")
+                return dspy.Prediction(answer=join_solution(
+                    reasoning if isinstance(reasoning, str) else None, "No final answer"
+                ))
             return dspy.Prediction(answer=_solution_text(result))
 
     return SkillConditionedSolver()

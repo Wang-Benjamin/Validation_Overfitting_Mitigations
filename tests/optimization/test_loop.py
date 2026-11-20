@@ -37,6 +37,39 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(small, medium[:5])
         self.assertEqual(medium, full[:10])
 
+    def test_rotation_scores_incumbent_and_candidates_on_each_epoch_sample(self) -> None:
+        pool = tuple(_example("validation", index) for index in range(20))
+        bundle = DatasetBundle(
+            name="harp", train=self.bundle.train, validation=pool, test=self.bundle.test,
+            revision="fixture", seed=0,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            store = RunStore(Path(temp) / "run")
+            solver = FakeSolver()
+            spec = RunSpec(
+                model="fixture", dataset="harp", seed=0, validation_fraction=0.25,
+                epochs=2, candidate_count=2, validation_sampling="per_epoch",
+            )
+            run_experiment(bundle, solver=solver, proposer=FakeProposer(), store=store, spec=spec)
+            epochs = [event for event in store.load_history() if event["record_type"] == "epoch"]
+            samples = [epoch["selected_validation_ids"] for epoch in epochs]
+            self.assertNotEqual(set(samples[0]), set(samples[1]))
+            self.assertEqual([epoch["pre_validation_accuracy"] for epoch in epochs], [0.0, 1.0])
+            self.assertEqual([epoch["accepted"] for epoch in epochs], [True, False])
+            self.assertEqual(epochs[-1]["cumulative_validation_evaluations"], 35)
+
+            validation_calls = [
+                (task.split(":")[0], skill) for task, skill, _ in solver.calls
+                if task.startswith("validation")
+            ][5:]  # The empty-skill baseline uses five validation questions.
+            expected_calls = [
+                (question, skill)
+                for sample, skills in zip(samples, (("", "improved", "worse"), ("improved", "tie", "worse")))
+                for skill in skills
+                for question in sample
+            ]
+            self.assertCountEqual(validation_calls, expected_calls)
+
     def test_training_subset_modes(self) -> None:
         pool = tuple(_example("train", index) for index in range(50))
         self.assertEqual(training_subset(pool, None, seed=3, epoch=1), pool)

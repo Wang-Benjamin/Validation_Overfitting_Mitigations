@@ -124,6 +124,8 @@ def run_configured(
     error_types = load_error_types(config.error_types) if config.proposer_protocol == TARGETED_PROTOCOL else None
     rule = config.acceptance.to_rule()
     method = rule.method
+    if config.validation_sampling == "per_epoch":
+        method += "_subset_rotation"
     results: list[dict[str, Any]] = []
     for dataset_config in datasets:
         if dataset_config.name == "harp" and importlib.util.find_spec("math_verify") is None:
@@ -202,6 +204,8 @@ def run_configured(
                         # Only added when set, so existing full-split runs keep resuming.
                         run_config["train_examples"] = config.train_examples
                         run_config["train_sampling"] = config.train_sampling
+                    if config.validation_sampling == "per_epoch":
+                        run_config["validation_sampling"] = config.validation_sampling
                     store.save_config(run_config)
                     result = run_experiment(
                         bundle,
@@ -217,6 +221,7 @@ def run_configured(
                             candidate_count=config.candidate_count,
                             train_examples=config.train_examples,
                             train_sampling=config.train_sampling,
+                            validation_sampling=config.validation_sampling,
                         ),
                         extend_epochs=extend_epochs,
                         after_epoch=(lambda store: generate_run_plots(store.run_dir)) if plot else None,
@@ -285,6 +290,8 @@ def estimate_configured(
                     bundle.test, config.candidate_test_examples, dataset_config.split_seed
                 ))
                 epoch_minimum = train_size + config.candidate_count * (val_size + subset_size)
+                if config.validation_sampling == "per_epoch":
+                    epoch_minimum += val_size
                 for model in models:
                     baselines.append({
                         "model": model.name, "dataset": dataset_config.name, "seed": seed,

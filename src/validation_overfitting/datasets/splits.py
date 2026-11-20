@@ -99,7 +99,7 @@ def _normalize_task(task: str) -> str:
     return re.sub(r"\s+", " ", task).strip()
 
 
-def validation_subset(examples: Sequence[Example], fraction: float, seed: int) -> tuple[Example, ...]:
+def validation_subset(examples: Sequence[Example], fraction: float, seed: int | str) -> tuple[Example, ...]:
     """Return a prefix of one seeded order, making subset sizes nested."""
 
     if not examples:

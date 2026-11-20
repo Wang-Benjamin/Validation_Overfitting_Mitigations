@@ -1,4 +1,4 @@
-"""Explicit skill-selection loop with a reusable, fixed validation subset.
+"""Explicit skill-selection loop with fixed or per-epoch validation sampling.
 
 Each epoch solves training problems with the current skill, asks the proposer
 for candidates, scores every candidate on the same validation subset, and
@@ -49,6 +49,7 @@ class RunSpec:
     candidate_count: int = 4
     train_examples: int | None = None
     train_sampling: str = "fixed"
+    validation_sampling: str = "fixed"
 
     def __post_init__(self) -> None:
         if self.epochs < 1 or self.candidate_count < 1:
@@ -59,6 +60,8 @@ class RunSpec:
             raise ValueError("train_examples must be positive")
         if self.train_sampling not in {"fixed", "per_epoch"}:
             raise ValueError("train_sampling must be 'fixed' or 'per_epoch'")
+        if self.validation_sampling not in {"fixed", "per_epoch"}:
+            raise ValueError("validation_sampling must be 'fixed' or 'per_epoch'")
 
 
 # Wall clock for stage timings; tests replace it to make timings deterministic.
@@ -296,6 +299,9 @@ def run_experiment(
             "mode": spec.train_sampling,
             "pool_size": len(bundle.train),
         }
+    rotate_validation = spec.validation_sampling == "per_epoch"
+    if rotate_validation:
+        manifest["validation_sampling"] = spec.validation_sampling
     store.save_manifest(manifest)
     history = store.load_history()
     if not history:
@@ -381,16 +387,27 @@ def run_experiment(
     for epoch in range(first_epoch, last_epoch + 1):
         checkpoint = _open_checkpoint(store, f"epoch_{epoch:03d}")
         pre_skill_version = skill_version
-        pre_val_accuracy = val_accuracy
         pre_test_accuracy = test_accuracy
         epoch_train = training_subset(
             bundle.train, spec.train_examples, seed=spec.seed, epoch=epoch, mode=spec.train_sampling
         )
         progress(
             f"epoch {epoch}/{last_epoch}: solving {len(epoch_train)} training problems; "
-            f"current validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
+            f"last recorded validation {val_accuracy:.2%}, test {test_accuracy:.2%}"
         )
         meter = _StageMeter(solver, proposer, resumed=bool(checkpoint.files()))
+        if rotate_validation:
+            selected_val = validation_subset(
+                bundle.validation, spec.validation_fraction,
+                f"validation-sample:{spec.seed}:epoch:{epoch}",
+            )
+            with meter.stage("incumbent_validation", "solver"):
+                val_accuracy, _ = evaluate_pass(
+                    selected_val, solver=solver, skill=current_skill,
+                    answer_log=checkpoint.answers("incumbent_validation"),
+                )
+            cumulative_val_evals += len(selected_val)
+        pre_val_accuracy = val_accuracy
         with meter.stage("train_solve", "solver"):
             train_accuracy, train_records = evaluate_pass(
                 epoch_train, solver=solver, skill=current_skill, answer_log=checkpoint.answers("train")
@@ -532,6 +549,9 @@ def run_experiment(
             "far_denominator": far_denominator,
             "far_rate": far_numerator / far_denominator if far_denominator else None,
         }
+        if rotate_validation:
+            event["selected_validation_ids"] = [example.id for example in selected_val]
+            event["pre_validation_accuracy"] = pre_val_accuracy
         # Per-stage wall time and LM tokens; they differ between otherwise equal runs.
         event["timing_s"] = meter.timing
         event["lm_tokens"] = meter.tokens
