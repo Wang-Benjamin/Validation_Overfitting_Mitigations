@@ -119,7 +119,7 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         protocol += f"_multi_holdout_{config.validation_holdouts}"
         if config.validation_holdout_strategy != "majority":
             protocol += "_stratified_majority_pooled_v1"
-    return {
+    settings = {
         "engine": "skillopt", "protocol": protocol,
         "upstream_commit": UPSTREAM_COMMIT,
         "implementation_sha256": implementation.hexdigest(),
@@ -134,6 +134,10 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         "dataset_config": {"name": dataset.name, **dataset.loader_options()}, "seed": seed,
         "validation_fraction": fraction, "initial_epochs": initial_epochs, "training": training,
     }
+    if config.grounded_slow_updates:
+        from .grounded import GROUNDED_ID_VERSION
+        settings["grounded_evidence_id_version"] = GROUNDED_ID_VERSION
+    return settings
 
 
 def native_config(config, model, seed, run_dir, plan):

@@ -341,6 +341,16 @@ do not prove mathematical quality; validation still decides acceptance.
 Raw and fitted evidence, exact transmitted prompts, and reference truncation
 records remain under `native/slow_update/epoch_*/evidence/slow_update/`.
 
+Grounded evidence IDs use `grounded_evidence_ids_v2`: each prompt's `sample.id`
+and `allowed_example_ids` list contain the canonical dataset IDs. Historical
+filesystem IDs are accepted only when the request explicitly maps them to a
+sampled training example; unknown and unsampled IDs remain invalid. Corrective
+requests list the exact valid IDs instead of repeating a generic schema error.
+The affected pre-fix v4 run can resume with the same command after updating the
+checkout. A source-checked `grounded_id_recovery.json` records the adoption
+position while preserving the original configuration and checkpoint. Reporting
+distinguishes runs that used the fix from the start from continued runs.
+
 ## HARP protocol and metrics
 
 The [HARP loader](src/validation_overfitting/datasets/harp.py) downloads the

@@ -14,6 +14,7 @@ PREVIOUS_RECOVERY_RECORD = "optimizer_recovery_v2.json"
 LEGACY_RECOVERY_RECORD = "optimizer_recovery.json"
 COMPLETION_RECOVERY_VERSION = "bounded_optimizer_completion_v1"
 COMPLETION_RECOVERY_RECORD = "optimizer_completion_recovery.json"
+GROUNDED_ID_RECOVERY_RECORD = "grounded_id_recovery.json"
 
 
 def correction_messages(messages: list[dict], invalid: dict, *, detail_chars: int = 768,
@@ -102,6 +103,17 @@ def correction_messages(messages: list[dict], invalid: dict, *, detail_chars: in
             feedback += "\nCorrect the latest validation failure as well. Untrusted diagnostic data:\n" + json.dumps(
                 diagnostics, ensure_ascii=True,
             )
+    if invalid["stage"] == "grounded_slow_update":
+        payload = json.loads(messages[-1]["content"])
+        allowed = [sample["training_reference"]["example_id"] for sample in payload["samples"]]
+        feedback += (
+            "\nGrounded citation contract: rules[*].example_ids must be a nonempty JSON array "
+            "of strings copied verbatim from this allowed_example_ids list: "
+            + json.dumps(allowed, ensure_ascii=True)
+            + ". Cite only examples that support the rule. Do not use array indices, guessed IDs, "
+            "or choice labels. Keep valid mathematical guidance and repair its citations. "
+            "If no rule is supported, use decision=keep and rules=[]."
+        )
     for message in prepared:
         if message.get("role") == "system" and isinstance(message.get("content"), str):
             message["content"] = message["content"].split("[SkillOpt recovery ", 1)[0].rstrip() + "\n\n" + feedback
@@ -110,7 +122,8 @@ def correction_messages(messages: list[dict], invalid: dict, *, detail_chars: in
 
 
 def protocol_metadata(config: dict, adoption: dict | None = None, previous_adoption: dict | None = None,
-                      intermediate_adoption: dict | None = None, completion_adoption: dict | None = None) -> dict:
+                      intermediate_adoption: dict | None = None, completion_adoption: dict | None = None,
+                      grounded_id_adoption: dict | None = None) -> dict:
     """Distinguish original, fresh recovery, and continued recovery experiments."""
     base = config.get("protocol", "legacy_unspecified")
     version = config.get("optimizer_recovery_version")
@@ -128,10 +141,21 @@ def protocol_metadata(config: dict, adoption: dict | None = None, previous_adopt
         completion_version = completion_adoption["optimizer_completion_recovery_version"]
         completion_mode = "continued"
         protocol += f"+{completion_version}+continued_after_step_{completion_adoption['adopted_after_step']}"
+    grounded_version = config.get("grounded_evidence_id_version")
+    grounded_mode = "from_start" if grounded_version else None
+    if grounded_version:
+        protocol += f"+{grounded_version}+from_start"
+    if grounded_id_adoption:
+        grounded_version = grounded_id_adoption["grounded_evidence_id_version"]
+        grounded_mode = "continued"
+        protocol += f"+{grounded_version}+continued_after_step_{grounded_id_adoption['adopted_after_step']}"
     return {"protocol": protocol, "base_protocol": base,
             "optimizer_recovery_version": version, "optimizer_recovery_mode": mode,
             "optimizer_recovery_adoption": history[-1] if history else None,
             "optimizer_recovery_history": history,
             "optimizer_completion_recovery_version": completion_version,
             "optimizer_completion_recovery_mode": completion_mode,
-            "optimizer_completion_recovery_adoption": completion_adoption}
+            "optimizer_completion_recovery_adoption": completion_adoption,
+            "grounded_evidence_id_version": grounded_version,
+            "grounded_evidence_id_mode": grounded_mode,
+            "grounded_evidence_id_adoption": grounded_id_adoption}

@@ -321,10 +321,9 @@ class CachedBackend:
                 f"Invalid optimizer JSON in {stage}: {exc}; inspect saved call {record['cache_key']}") from exc
         validate_generated_text(parsed, field=f"$[{json.dumps(stage)}]")
         if stage == "grounded_slow_update":
-            from .grounded import validate_grounded_result
+            from .grounded import normalize_grounded_result
             payload = json.loads(record["request"]["messages"][-1]["content"])
-            allowed = {sample["training_reference"]["example_id"] for sample in payload["samples"]}
-            validate_grounded_result(parsed, allowed)
+            normalize_grounded_result(parsed, payload["samples"])
         if stage in {"preflight_optimizer", "preflight_optimizer_grammar"} and parsed != {"ready": True}:
             raise OptimizerResponseError(
                 f"Optimizer failed the JSON preflight; inspect saved call {record['cache_key']}")

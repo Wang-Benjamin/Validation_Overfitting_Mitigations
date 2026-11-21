@@ -77,3 +77,16 @@ def test_truncation_regenerates_bounded_guidance_without_dropping_training_evide
     assert correction_messages(messages, invalid, max_tokens=1024) == messages
     repeated = correction_messages(original, {**invalid, "optimizer_attempt": 2}, max_tokens=1024)
     assert "42 words" in repeated[0]["content"]
+
+
+def test_grounded_id_feedback_lists_exact_ids_even_without_response_excerpt():
+    payload = {"samples": [{"id": "internal_path_id", "training_reference": {"example_id": "202602:45"}}]}
+    original = [{"role": "system", "content": "Produce grounded rules."},
+                {"role": "user", "content": json.dumps(payload)}]
+    invalid = {"stage": "grounded_slow_update",
+               "validation_error": "Each grounded rule must cite supplied training example IDs",
+               "response": {"choices": [{"message": {"content": '{"decision":"update","rules":[]}'}}]}}
+    result = correction_messages(original, invalid, detail_chars=0)
+    assert result[-1] == original[-1]
+    assert 'allowed_example_ids list: ["202602:45"]' in result[0]["content"]
+    assert "decision=keep and rules=[]" in result[0]["content"]

@@ -10,6 +10,7 @@ from ..utils.io import _save_immutable_json
 from .recovery import (
     COMPLETION_RECOVERY_RECORD, COMPLETION_RECOVERY_VERSION,
     LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, OPTIMIZER_RECOVERY_VERSION, RECOVERY_RECORD,
+    GROUNDED_ID_RECOVERY_RECORD,
 )
 
 
@@ -32,6 +33,47 @@ _PRE_COMPLETION_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535
 _PRE_LIVEMATH_IMPLEMENTATION = "4b38fe9cf641540a270144e38a08042ceb9672a295fec34c139e7d7d49637db1"
 _PRE_EDIT_GUARD_IMPLEMENTATION = "52ea9d18618ad04ea88df54a48c7a76d86710ed778cd835074134d1318b60cd6"
 _PRE_EDIT_GUARD_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535e747cfb7594"
+_PRE_GROUNDED_IDS_IMPLEMENTATION = "1e558bda4341790741fec4b53f9a5866f29357384dd37f487c05df69e7e33365"
+_PRE_GROUNDED_IDS_TRAINER = "0668151de32baecf43e41efa51dd1156eae3591897e88239621fd5d208c2f634"
+
+
+def _grounded_id_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | None:
+    from .grounded import GROUNDED_ID_VERSION
+    if (not settings.get("training", {}).get("grounded_slow_updates")
+            or settings.get("grounded_evidence_id_version") != GROUNDED_ID_VERSION
+            or "grounded_evidence_id_version" in existing
+            or settings.get("trainer_sha256") != _PRE_GROUNDED_IDS_TRAINER):
+        return None
+    expected = {**settings, "implementation_sha256": _PRE_GROUNDED_IDS_IMPLEMENTATION}
+    expected.pop("grounded_evidence_id_version")
+    if existing != expected:
+        return None
+    return {
+        "grounded_evidence_id_version": GROUNDED_ID_VERSION,
+        "original_config_sha256": hashlib.sha256((run_dir / "config.json").read_bytes()).hexdigest(),
+        "previous_implementation_sha256": _PRE_GROUNDED_IDS_IMPLEMENTATION,
+        "implementation_sha256": settings["implementation_sha256"],
+        "trainer_sha256": settings["trainer_sha256"],
+    }
+
+
+def _save_adoption(run_dir: Path, record: Path, adoption: dict) -> None:
+    """Read the committed position without restoring or modifying a checkpoint."""
+    pointer = run_dir / "native" / "checkpoints" / "latest.json"
+    state = {}
+    if pointer.exists():
+        reference = json.loads(pointer.read_text())
+        relative = Path(reference["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("Invalid checkpoint generation path")
+        payload = (run_dir / "native" / relative).read_bytes()
+        if hashlib.sha256(payload).hexdigest() != reference["sha256"]:
+            raise ValueError("SkillOpt checkpoint checksum mismatch")
+        state = json.loads(payload)["state"]
+    saved = {**adoption, "adopted_after_step": state.get("last_completed_step", 0),
+             "adopted_after_epoch": state.get("progress", {}).get("completed_epochs", 0)}
+    _validate_adoption(saved, adoption, run_dir)
+    _save_immutable_json(record, saved)
 
 
 def _legacy_policy(settings: dict) -> bool:
@@ -174,6 +216,18 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
             f"{settings['protocol']!r}. Preserve {run_dir} and start a fresh run in results_v7 "
             "or another new output root. Legacy runs remain available for audit and plotting."
         )
+    id_adoption = _grounded_id_adoption(run_dir, existing, settings)
+    id_record = run_dir / GROUNDED_ID_RECOVERY_RECORD
+    if id_adoption is not None:
+        if any((run_dir / name).exists() for name in (
+            RECOVERY_RECORD, LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, COMPLETION_RECOVERY_RECORD,
+        )):
+            raise ValueError(f"Unexpected earlier recovery adoption record: {run_dir}")
+        if id_record.exists():
+            _validate_adoption(json.loads(id_record.read_text()), id_adoption, run_dir)
+        return
+    if id_record.exists():
+        raise ValueError(f"Unexpected grounded evidence ID recovery record: {run_dir}")
     completion_adoption = _completion_adoption(run_dir, existing, settings)
     completion_record = run_dir / COMPLETION_RECOVERY_RECORD
     if completion_adoption is not None:
@@ -212,8 +266,14 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
         and existing == {**settings, "implementation_sha256": _PRE_EDIT_GUARD_IMPLEMENTATION,
                          "trainer_sha256": _PRE_EDIT_GUARD_TRAINER}
     )
+    pre_grounded_ids_unchanged_policy = (
+        not settings.get("training", {}).get("grounded_slow_updates")
+        and settings.get("trainer_sha256") == _PRE_GROUNDED_IDS_TRAINER
+        and existing == {**settings, "implementation_sha256": _PRE_GROUNDED_IDS_IMPLEMENTATION}
+    )
     if (existing != settings and not single_set_pre_holdout and not majority_pre_pooled
-            and not pre_completion and not pre_livemath and not pre_edit_guard):
+            and not pre_completion and not pre_livemath and not pre_edit_guard
+            and not pre_grounded_ids_unchanged_policy):
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD
@@ -231,6 +291,14 @@ def prepare_run(run_dir: Path, settings: dict):
     path = run_dir / "config.json"
     if path.exists():
         existing = json.loads(path.read_text())
+        id_adoption = _grounded_id_adoption(run_dir, existing, settings)
+        if id_adoption is not None:
+            record = run_dir / GROUNDED_ID_RECOVERY_RECORD
+            if not record.exists():
+                _save_adoption(run_dir, record, id_adoption)
+                print(f"  [grounded evidence] enabled {id_adoption['grounded_evidence_id_version']}; "
+                      f"original settings preserved in {path}", flush=True)
+            return
         completion_adoption = _completion_adoption(run_dir, existing, settings)
         previous_settings = dict(settings)
         if completion_adoption is not None:
@@ -244,26 +312,10 @@ def prepare_run(run_dir: Path, settings: dict):
                 continue
             record = run_dir / name
             if not record.exists():
-                # Read the durable generation without restoring/mutating it.
-                pointer = run_dir / "native" / "checkpoints" / "latest.json"
-                state = {}
-                if pointer.exists():
-                    reference = json.loads(pointer.read_text())
-                    relative = Path(reference["path"])
-                    if relative.is_absolute() or ".." in relative.parts:
-                        raise ValueError("Invalid checkpoint generation path")
-                    payload = (run_dir / "native" / relative).read_bytes()
-                    if hashlib.sha256(payload).hexdigest() != reference["sha256"]:
-                        raise ValueError("SkillOpt checkpoint checksum mismatch")
-                    state = json.loads(payload)["state"]
-                saved = {**adoption,
-                    "adopted_after_step": state.get("last_completed_step", 0),
-                    "adopted_after_epoch": state.get("progress", {}).get("completed_epochs", 0),
-                }
-                _validate_adoption(saved, adoption, run_dir)
-                _save_immutable_json(record, saved)
+                _save_adoption(run_dir, record, adoption)
                 version = adoption.get("optimizer_completion_recovery_version", OPTIMIZER_RECOVERY_VERSION)
+                saved = json.loads(record.read_text())
                 print(f"  [optimizer recovery] enabled {version} after "
-                      f"step {state.get('last_completed_step', 0)}; original settings preserved in {path}", flush=True)
+                      f"step {saved['adopted_after_step']}; original settings preserved in {path}", flush=True)
         return
     _save_immutable_json(run_dir / "config.json", settings)

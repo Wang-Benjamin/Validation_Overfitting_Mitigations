@@ -243,3 +243,36 @@ def test_previous_v3_source_still_resumes_with_both_new_policies_disabled(tmp_pa
     assert snapshot(tmp_path) == before
     with pytest.raises(ValueError):
         check_run_settings(tmp_path, {**current, "trainer_sha256": "unknown-trainer"})
+
+
+@pytest.mark.parametrize("config_name", ["skillopt_livemath_grounded.yaml", "skillopt_livemath_grounded_multi_holdout.yaml"])
+def test_grounded_id_fix_adoption_preserves_config_checkpoint_and_position(tmp_path, config_name):
+    from pathlib import Path
+    from validation_overfitting.skillopt.config import load_config
+    from validation_overfitting.skillopt.runner import _settings
+    from validation_overfitting.skillopt.recovery import GROUNDED_ID_RECOVERY_RECORD
+    from validation_overfitting.skillopt.migration import _PRE_GROUNDED_IDS_IMPLEMENTATION
+    config = load_config(Path(__file__).resolve().parents[2] / "configs" / config_name)
+    current = _settings(config, config.models[0], config.datasets[0], 0, 1.0, 10)
+    previous = {**current, "implementation_sha256": _PRE_GROUNDED_IDS_IMPLEMENTATION}
+    previous.pop("grounded_evidence_id_version")
+    (tmp_path / "config.json").write_text(json.dumps(previous))
+    pointer = tmp_path / "native/checkpoints/latest.json"
+    pointer.parent.mkdir(parents=True)
+    payload = json.dumps({"state": {"last_completed_step": 2, "progress": {"completed_epochs": 1}}}).encode()
+    (pointer.parent / "generation.json").write_bytes(payload)
+    pointer.write_text(json.dumps({"path": "checkpoints/generation.json", "sha256": hashlib.sha256(payload).hexdigest()}))
+    before = snapshot(tmp_path)
+    check_run_settings(tmp_path, current)
+    assert snapshot(tmp_path) == before
+    prepare_run(tmp_path, current)
+    after = snapshot(tmp_path)
+    assert {k: v for k, v in after.items() if k != GROUNDED_ID_RECOVERY_RECORD} == before
+    saved = json.loads(after[GROUNDED_ID_RECOVERY_RECORD])
+    assert saved["adopted_after_step"] == 2 and saved["adopted_after_epoch"] == 1
+    prepare_run(tmp_path, current)
+    assert snapshot(tmp_path) == after
+    for change in ({"model": "other"}, {"implementation_sha256": "unreviewed-source"}, {"trainer_sha256": "other"}):
+        with pytest.raises(ValueError):
+            check_run_settings(tmp_path, {**current, **change})
+        assert snapshot(tmp_path) == after

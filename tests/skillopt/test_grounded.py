@@ -9,7 +9,9 @@ pytest.importorskip("skillopt")
 from validation_overfitting.datasets.base import DatasetBundle, Example
 from validation_overfitting.skillopt.adapter import HarpAdapter
 from validation_overfitting.skillopt.context import ContextBudgetError, OptimizerResponseError
-from validation_overfitting.skillopt.grounded import run_grounded_slow_update, training_pairs, validate_grounded_result
+from validation_overfitting.skillopt.grounded import (
+    grounded_messages, normalize_grounded_result, run_grounded_slow_update, training_pairs, validate_grounded_result,
+)
 
 
 class Budget:
@@ -70,6 +72,9 @@ def test_saved_budgeted_and_transmitted_prompts_match_and_only_procedures_reach_
     assert saved == captured == adapter.backend.prompts[-1]
     payload = json.loads(saved[1]["content"])
     assert payload["skills_identical"] is True
+    assert payload["allowed_example_ids"] == ["train"]
+    assert payload["samples"][0]["id"] == "train"
+    assert pairs[0]["id"] not in saved[1]["content"]
     assert payload["outcome_counts"] == {"regressed": 0, "persistent_fail": 1, "improved": 0, "stable_success": 0}
     assert payload["samples"][0]["training_reference"]["answer"] == "B"
     assert "train_PRIVATE_REFERENCE" in saved[1]["content"]
@@ -106,6 +111,34 @@ def test_grounded_prompt_fitting_and_request_honor_optimizer_token_override(tmp_
     run_grounded_slow_update(adapter, pairs, prev_skill="", curr_skill="", previous_memory="", out_dir=str(tmp_path))
     assert set(adapter.backend.budgets) == {8192}
     assert requests[0]["max_completion_tokens"] == 8192
+
+
+def test_historical_visible_sample_id_maps_to_its_exact_training_example():
+    adapter, pairs = world()
+    samples = training_pairs(adapter, pairs)
+    response = {"decision": "update", "rules": [rule([samples[0]["id"]])]}
+    original = deepcopy(response)
+    fixed = normalize_grounded_result(response, samples)
+    assert fixed["rules"][0]["example_ids"] == ["train"]
+    assert response == original
+    # Similar spellings and IDs outside this sampled evidence are not aliases.
+    for bad in ("validation", "test", "train_typo", "train", 0):
+        candidate = {"decision": "update", "rules": [rule([bad])]}
+        other_samples = [{**samples[0], "id": "other_internal_id",
+                          "training_reference": {"example_id": "other_train_id"}}]
+        with pytest.raises(OptimizerResponseError, match="supplied training example IDs"):
+            normalize_grounded_result(candidate, other_samples)
+
+
+def test_new_prompt_presents_only_canonical_ids_but_keeps_internal_pairs_unchanged():
+    adapter, pairs = world()
+    samples = training_pairs(adapter, pairs)
+    original = deepcopy(samples)
+    messages = grounded_messages(samples, prev_skill="", curr_skill="", previous_memory="", dataset="livemath")
+    payload = json.loads(messages[-1]["content"])
+    assert samples == original
+    assert payload["samples"][0]["id"] == payload["samples"][0]["training_reference"]["example_id"] == "train"
+    assert "allowed_example_ids" in messages[0]["content"]
 
 
 @pytest.mark.parametrize("result", [

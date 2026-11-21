@@ -81,6 +81,37 @@ def test_worker_threads_inherit_operation_and_deduplicate_inflight_requests(tmp_
     assert record["operation"] == "epoch_3/step_2"
 
 
+def test_grounded_legacy_sample_alias_is_valid_but_unknown_id_gets_specific_recovery(tmp_path):
+    value, _ = backend(tmp_path, context_window=16000)
+    payload = {"samples": [{"id": "202602_45_49c1d13ff032",
+                            "training_reference": {"example_id": "202602:45"}}]}
+    messages = [{"role": "user", "content": json.dumps(payload)}]
+    def response(ids):
+        return json.dumps({"decision": "update", "rules": [{
+            "example_ids": ids, "observed_error": "A hypothesis was dropped.", "when": "invoking a theorem",
+            "procedure": "Match the hypotheses to the assumptions.", "check": "Reject unsupported invocations.",
+        }]})
+    calls = []
+    def create(**request):
+        calls.append(request)
+        if len(calls) == 1:
+            content = response(["invented-example"])
+        else:
+            system = request["messages"][0]["content"]
+            assert '"202602:45"' in system and "nonempty JSON array" in system
+            assert "rules[0].example_ids" in system
+            content = response(["202602_45_49c1d13ff032"])
+        return SimpleNamespace(model_dump=lambda **kw: {
+            "choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {}})
+    value.module._get_client = lambda role: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    result = value.chat_messages(messages, 200, 1, "grounded_slow_update", role="optimizer")
+    assert json.loads(result[0])["rules"][0]["example_ids"] == ["202602_45_49c1d13ff032"]
+    assert len(calls) == 2
+    assert value.chat_messages(messages, 200, 1, "grounded_slow_update", role="optimizer") == result
+    assert len(calls) == 2
+    value.check_errors()
+
+
 def test_budget_failure_happens_before_model_call(tmp_path):
     value, calls = backend(tmp_path, context_window=100)
     with pytest.raises(ContextBudgetError):

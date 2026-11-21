@@ -44,7 +44,9 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     bundle = DatasetBundle(dataset, examples("train"), examples("validation"), examples("test"), "fixture", 0)
     monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
     requests = []
-    blocked = inject_corruption in {"until_resume", "missing_quote_until_resume", "slow_length_until_resume"}
+    request_operations = {}
+    blocked = inject_corruption in {"until_resume", "missing_quote_until_resume", "slow_length_until_resume",
+                                   "grounded_ids_until_resume"}
 
     class Counter:
         source = "fake_endpoint"
@@ -58,6 +60,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     monkeypatch.setattr(backend, "ChatTokenCounter", Counter)
 
     def completion(role, **request):
+        request_operations[id(request)] = transport._chat_messages_impl.__self__.operation_identity
         requests.append((role, request))
         user = request["messages"][-1]["content"]
         finish_reason = "stop"
@@ -91,6 +94,11 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
                     if blocked and "## Previous Slow Update Guidance" in user:
                         content = '{"reasoning":"' + "Long analysis. " * 500
                         finish_reason = "length"
+                elif inject_corruption == "grounded_ids_until_resume":
+                    if blocked and "samples" in payload:
+                        parsed = json.loads(content)
+                        parsed["rules"][0]["example_ids"] = ["invented-training-id"]
+                        content = json.dumps(parsed)
                 elif inject_corruption and (blocked or "structured_outputs" not in request.get("extra_body", {})):
                     if inject_corruption == "missing_quote_until_resume":
                         content = (Path(__file__).parent / "fixtures" / "analyst_missing_quote.txt").read_text()
@@ -128,6 +136,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     )
     if blocked:
         expected = ("finish_reason='length'" if inject_corruption == "slow_length_until_resume" else
+                    "supplied training example IDs" if inject_corruption == "grounded_ids_until_resume" else
                     "Invalid optimizer JSON" if inject_corruption == "missing_quote_until_resume" else "U\\+0008")
         with pytest.raises(OptimizerResponseError, match=expected):
             runner.execute(config, plot=False)
@@ -141,6 +150,14 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
             saved["trainer_sha256"] = _PRE_COMPLETION_TRAINER
             path.write_text(json.dumps(saved))
             original_config = path.read_bytes()
+        if inject_corruption == "grounded_ids_until_resume":
+            from validation_overfitting.skillopt.migration import _PRE_GROUNDED_IDS_IMPLEMENTATION
+            path = next(tmp_path.glob("**/config.json"))
+            saved = json.loads(path.read_text())
+            saved.pop("grounded_evidence_id_version")
+            saved["implementation_sha256"] = _PRE_GROUNDED_IDS_IMPLEMENTATION
+            path.write_text(json.dumps(saved))
+            original_config = path.read_bytes()
         blocked = False
         before_resume = len(requests)
         summary = runner.execute(config, action="resume", plot=False)[0]
@@ -148,8 +165,17 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
         assert RECOVERY_MARKER in json.dumps(corrected[0]["messages"])
         if original_config is not None:
             assert path.read_bytes() == original_config
-            assert summary["optimizer_completion_recovery_mode"] == "continued"
-            assert "within 4096 output tokens" in corrected[0]["messages"][0]["content"]
+            if inject_corruption == "grounded_ids_until_resume":
+                assert summary["grounded_evidence_id_mode"] == "continued"
+                assert "allowed_example_ids list:" in corrected[0]["messages"][0]["content"]
+                for role, request in requests[before_resume:]:
+                    operation = request_operations[id(request)]
+                    assert "/step_" not in operation
+                    assert not (role == "target" and any(
+                        f"/slow/rollout/{phase}/" in operation for phase in ("rollout_prev", "rollout_curr")))
+            else:
+                assert summary["optimizer_completion_recovery_mode"] == "continued"
+                assert "within 4096 output tokens" in corrected[0]["messages"][0]["content"]
     else:
         summary = runner.execute(config, plot=False)[0]
     assert summary["completed_epochs"] == 2
@@ -188,7 +214,7 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
     extended = runner.execute(config, action="extend", additional_epochs=1, plot=False)[0]
     assert extended["completed_epochs"] == extended["target_epochs"] == 3
     assert len(test_requests()) == 2 * len(bundle.test)  # Epochs two and three reuse test accuracy.
-    if inject_corruption and inject_corruption != "slow_length_until_resume":
+    if inject_corruption and inject_corruption not in {"slow_length_until_resume", "grounded_ids_until_resume"}:
         invalid = [json.loads(path.read_text()) for path in tmp_path.glob("**/calls/invalid/**/*.json")]
         slow_stage = "grounded_slow_update" if policy.startswith("grounded") else "slow_update"
         assert {row["stage"] for row in invalid} >= {"analyst", "merge", "ranking", slow_stage, "meta_skill"}
@@ -215,3 +241,8 @@ def test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, served_mo
 def test_new_policies_start_resume_and_extend_through_real_dispatcher(tmp_path, monkeypatch, policy, corruption):
     test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, "Qwen/Qwen3-4B", corruption,
                                                "livemath", policy=policy)
+
+
+def test_failed_grounded_ids_resume_previous_source_without_replaying_completed_calls(tmp_path, monkeypatch):
+    test_real_pipeline_with_each_model_contract(tmp_path, monkeypatch, "Qwen/Qwen3-4B",
+                                               "grounded_ids_until_resume", "livemath", policy="grounded")
