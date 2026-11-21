@@ -331,6 +331,19 @@ of accepted and rejected candidates: for accepted ones,
 `mean_gap` = mean(validation delta − test delta) is the optimism added by
 selecting on 17 validation items (one item is 5.9 points).
 
+**Re-measurement.** One evaluation of a skill is noisy here (thinking is
+sampled, and many answers sit near the 16,384-token limit: the same skill
+scored 56.0 and 63.2 on two test passes). `qwen35_livemath.sh remeasure <seed>`
+evaluates every skill of a finished run again (accepted versions and every
+gated candidate; default 5 validation and 3 test passes, fresh samples, the
+run's own choice order and limits) without touching the run or calling the
+optimizer. `<run>/remeasure/summary.json` reports, per gate decision, the
+gate's single validation change, the re-measured validation and test changes
+against the retained skill (test with an item-level standard error),
+*selection luck* (gate score minus re-measured validation mean) and the
+*validation-to-test gap*. Passes run round-robin over skills, so a stopped
+re-measurement is balanced and `--report` summarizes it; rerunning resumes.
+
 **Differences from upstream**, besides those listed above:
 
 - *Backported fix (upstream #309).* At the pinned commit the rollout writes

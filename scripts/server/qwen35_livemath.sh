@@ -6,6 +6,8 @@
 #   bash scripts/server/qwen35_livemath.sh data         # download the benchmark (HF_TOKEN if gated)
 #   bash scripts/server/qwen35_livemath.sh run 0        # SkillOpt run, seed 0 (also resumes it)
 #   bash scripts/server/qwen35_livemath.sh extend 0 8   # 8 more epochs on the completed seed-0 run
+#   bash scripts/server/qwen35_livemath.sh remeasure 0 [--val-reps 5 --test-reps 3 --skills v3,v4,s7]
+#   bash scripts/server/qwen35_livemath.sh remeasure 0 --report   # print what is measured so far
 #   bash scripts/server/qwen35_livemath.sh status 0
 # The gpt-5.5 key is read from ~/.config/validation_overfitting/optimizer_api_key
 # (or OPTIMIZER_API_KEY_FILE) inside the run window, never from the command line.
@@ -107,6 +109,28 @@ OPTIMIZER_API_KEY=\"\$(cat '$key_file')\" PYTHONUNBUFFERED=1 \
       act "$TMUX_BIN" new-session -d -s exp -n "$name" "$command"
     fi
     echo "extending $name by $more epochs (log: $LOG_DIR/$name.log); if it stops, '$0 run $seed' resumes to the new target"
+    ;;
+  remeasure)
+    [ "$#" -ge 1 ] || { echo "Usage: $0 remeasure <seed> [--val-reps N --test-reps N --skills ... | --report]" >&2; exit 2; }
+    seed="$1"; shift
+    run_dir="$(output_dir)/livemath/skillopt/$MODEL_NAME/val_10000/seed_$seed"
+    [ -f "$run_dir/config.json" ] || { echo "No run in $run_dir" >&2; exit 1; }
+    python_command="'$VO_VENV/bin/python' -m validation_overfitting.measurement.livemath_remeasure --run-dir '$run_dir' $*"
+    if [[ " $* " == *" --report "* ]]; then
+      eval "$python_command"
+      exit 0
+    fi
+    vllm_ready || { echo "vLLM is not running; use: $0 start" >&2; exit 1; }
+    name="remeasure_seed$seed"
+    command="cd '$REPO' && env OPENAI_API_KEY='$API_KEY' QWEN_API_BASE='http://localhost:$PORT/v1' \
+PYTHONUNBUFFERED=1 $python_command 2>&1 | tee -a '$LOG_DIR/$name.log'"
+    if tmux_has_session exp; then
+      "$TMUX_BIN" list-windows -t exp -F '#{window_name}' | grep -qx "$name" && act "$TMUX_BIN" kill-window -t "exp:$name"
+      act "$TMUX_BIN" new-window -d -t exp -n "$name" "$command"
+    else
+      act "$TMUX_BIN" new-session -d -s exp -n "$name" "$command"
+    fi
+    echo "started $name (log: $LOG_DIR/$name.log); run the same command again to resume"
     ;;
   status)
     [ "$#" -eq 1 ] || { echo "Usage: $0 status <seed>" >&2; exit 2; }

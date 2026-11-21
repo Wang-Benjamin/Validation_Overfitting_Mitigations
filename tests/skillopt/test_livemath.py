@@ -113,11 +113,10 @@ def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
     assert calls[-1] == ["a", "b"]
 
 
-def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
-    """Real trainer and upstream LiveMathematicianBench environment; fake endpoints."""
-    pytest.importorskip("skillopt")
+def _fake_endpoints(monkeypatch):
+    """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5."""
     from skillopt.model import openai_compatible_backend as transport
-    from validation_overfitting.skillopt import livemath, runner
+    from validation_overfitting.skillopt import runner
 
     rows = _raw_rows()
     monkeypatch.setattr(runner, "load_dataset_bundle",
@@ -171,6 +170,12 @@ def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(backend_module, "make_optimizer_client", lambda optimizer, timeout: SimpleNamespace(
         chat=SimpleNamespace(completions=SimpleNamespace(create=optimizer_create))))
 
+    return target_requests, optimizer_requests
+
+
+def _run_fixture(tmp_path, *, epochs):
+    from validation_overfitting.skillopt import runner
+
     config = SkillOptConfig(
         models=(SkillOptModelConfig(
             "qwen35", "openai/Qwen/Qwen3.5-4B", api_base="http://fake/v1", max_tokens=16384,
@@ -179,11 +184,20 @@ def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
             optimizer_api_key_env="OPTIMIZER_FIXTURE_KEY", optimizer_reasoning_effort="medium",
             optimizer_context_window=200000, optimizer_max_tokens=16384),),
         datasets=(DatasetConfig("livemath", split="skillopt_id_split"),), seeds=(3,),
-        validation_fractions=(1.0,), epochs=1, train_examples="all", batch_size=40, minibatch_size=8,
+        validation_fractions=(1.0,), epochs=epochs, train_examples="all", batch_size=40, minibatch_size=8,
         workers=8, analyst_workers=4, slow_update_samples=4, slow_update_gate=False,
         proposal_guidance="none", candidate_test_evaluation=True, output_dir=str(tmp_path),
     )
-    summary = runner.execute(config, plot=False)[0]
+    return runner.execute(config, plot=False)[0]
+
+
+def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
+    """Real trainer and upstream LiveMathematicianBench environment; fake endpoints."""
+    pytest.importorskip("skillopt")
+    from validation_overfitting.skillopt import livemath
+
+    target_requests, optimizer_requests = _fake_endpoints(monkeypatch)
+    summary = _run_fixture(tmp_path, epochs=1)
     run_dir = Path(summary["run_dir"])
     assert summary["completed_epochs"] == 1
     assert (run_dir / "initial_skill.md").read_text() == livemath.initial_skill()
@@ -222,3 +236,34 @@ def test_livemath_pipeline_end_to_end(tmp_path, monkeypatch):
     # Test choices are shuffled with the run seed, as upstream's evaluation.
     test_rows = [json.loads(line) for line in (run_dir / "test" / "baseline" / "results.jsonl").read_text().splitlines()]
     assert len(test_rows) == 125 and len({row["correct_label"] for row in test_rows}) > 1
+
+
+def test_remeasure_separates_gate_luck_from_transfer(tmp_path, monkeypatch):
+    """Fresh repeated measurements of every gated candidate; the run is untouched."""
+    pytest.importorskip("skillopt")
+    from validation_overfitting.measurement import livemath_remeasure
+
+    target_requests, optimizer_requests = _fake_endpoints(monkeypatch)
+    run_dir = Path(_run_fixture(tmp_path, epochs=2)["run_dir"])
+    events_before = (run_dir / "metrics" / "events.jsonl").read_bytes()
+    calls_before = len(target_requests)
+    optimizer_before = len(optimizer_requests)
+
+    report = livemath_remeasure.remeasure(run_dir, val_reps=2, test_reps=1)
+    # 3 unique skills (v0, v1 = s1, s2) x (2 x 17 validation + 1 x 125 test), all fresh calls.
+    assert len(target_requests) - calls_before == 3 * (2 * 17 + 125)
+    assert len(optimizer_requests) == optimizer_before
+    assert (run_dir / "metrics" / "events.jsonl").read_bytes() == events_before
+    labels = [row["skill"] for row in report["skills"]]
+    assert "v1=s1" in labels and "s2" in labels and "v0" in labels
+    accepted, rejected = report["decisions"]
+    assert accepted["accepted"] and accepted["remeasured_validation_delta"] == 1.0
+    assert accepted["remeasured_test_delta"] == 1.0 and accepted["selection_luck"] == 0.0
+    assert not rejected["accepted"] and rejected["remeasured_test_delta"] == 0.0
+    assert report["accepted"]["n"] == 1 and report["rejected"]["n"] == 1
+
+    # Rerunning resumes: nothing is asked again.
+    before = len(target_requests)
+    livemath_remeasure.remeasure(run_dir, val_reps=2, test_reps=1)
+    assert len(target_requests) == before
+    livemath_remeasure.print_report(livemath_remeasure.remeasure(run_dir, val_reps=2, test_reps=1, report_only=True))
