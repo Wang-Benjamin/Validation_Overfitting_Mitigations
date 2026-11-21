@@ -31,6 +31,15 @@ imported from that exact installed upstream revision.
 - Allow the opt-in `majority_pooled` strategy to require a strict increase in
   total validation correct answers alongside holdout agreement. Its fixed
   stratified partitions and protocol are owned by the project integration.
+- Under the opt-in v4 edit guard, check merged edits before ranking, make at
+  most one model-authored repair request, and report unchanged candidates as
+  `skip_no_change` without a validation evaluation. Protected sections retain
+  the upstream edit restrictions; blocked edits are never converted locally.
+- Under opt-in grounded slow updates, use project-owned structured requests
+  with training answers and references. Fit, save, and transmit identical
+  optimizer messages, preserve correct answers during reference compaction,
+  and render only applicability/procedure/check fields into the target skill.
+  Explicit keep decisions do not change the current guidance or run validation.
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

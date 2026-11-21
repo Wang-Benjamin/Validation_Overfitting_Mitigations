@@ -30,6 +30,19 @@ _PRE_COMPLETION_IMPLEMENTATION = "7b1cc7219afad1df616577f5417b065e1a430d6de5fde8
 _PRE_COMPLETION_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535e747cfb7594"
 # LiveMath adds an opt-in adapter; HARP/MATH requests and trainer are unchanged.
 _PRE_LIVEMATH_IMPLEMENTATION = "4b38fe9cf641540a270144e38a08042ceb9672a295fec34c139e7d7d49637db1"
+_PRE_EDIT_GUARD_IMPLEMENTATION = "52ea9d18618ad04ea88df54a48c7a76d86710ed778cd835074134d1318b60cd6"
+_PRE_EDIT_GUARD_TRAINER = "ba411483263dbcce0c5c9d1ad72d7e2e6cf028caef31450dd8535e747cfb7594"
+
+
+def _legacy_policy(settings: dict) -> bool:
+    training = settings.get("training", {})
+    return ("_skillopt_v3_" in settings.get("protocol", "")
+            and not training.get("guard_fast_edits") and not training.get("grounded_slow_updates"))
+
+
+def _compatible_legacy_trainer(settings: dict, previous: str) -> bool:
+    current = hashlib.sha256((Path(__file__).parent / "_vendor" / "trainer.py").read_bytes()).hexdigest()
+    return settings.get("trainer_sha256") in {previous, current}
 
 
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
@@ -53,14 +66,16 @@ def _completion_adoption(run_dir: Path, existing: dict, settings: dict) -> dict 
         "trainer_sha256": settings["trainer_sha256"],
     }
     record = run_dir / COMPLETION_RECOVERY_RECORD
-    if record.exists() and settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER:
+    if (record.exists() and _legacy_policy(settings)
+            and _compatible_legacy_trainer(settings, _PRE_COMPLETION_TRAINER)):
         saved = json.loads(record.read_text())
         if (isinstance(saved, dict)
-                and saved.get("implementation_sha256") == _PRE_LIVEMATH_IMPLEMENTATION
+                and saved.get("implementation_sha256") in {_PRE_LIVEMATH_IMPLEMENTATION, _PRE_EDIT_GUARD_IMPLEMENTATION}
                 and saved.get("trainer_sha256") == _PRE_COMPLETION_TRAINER):
             # Keep a previously adopted recovery record immutable. The caller
             # still validates its config hash, settings, and checkpoint position.
-            adoption["implementation_sha256"] = _PRE_LIVEMATH_IMPLEMENTATION
+            adoption["implementation_sha256"] = saved["implementation_sha256"]
+            adoption["trainer_sha256"] = saved["trainer_sha256"]
     return adoption
 
 
@@ -137,6 +152,7 @@ def _recovery_adoption(run_dir: Path, existing: dict, settings: dict) -> dict | 
             (_PRE_POOLED_IMPLEMENTATION, _PRE_POOLED_TRAINER),
             (_PRE_COMPLETION_IMPLEMENTATION, _PRE_COMPLETION_TRAINER),
             (_PRE_LIVEMATH_IMPLEMENTATION, _PRE_COMPLETION_TRAINER),
+            (_PRE_EDIT_GUARD_IMPLEMENTATION, _PRE_EDIT_GUARD_TRAINER),
         }
         if isinstance(saved, dict) and (saved.get("implementation_sha256"), saved.get("trainer_sha256")) in known_sources:
             return {**adoption, "implementation_sha256": saved["implementation_sha256"],
@@ -178,16 +194,26 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
                          "trainer_sha256": _PRE_POOLED_TRAINER}
     )
     pre_completion = (
-        settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER
-        and existing == {**settings, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION}
+        _legacy_policy(settings)
+        and _compatible_legacy_trainer(settings, _PRE_COMPLETION_TRAINER)
+        and existing == {**settings, "implementation_sha256": _PRE_COMPLETION_IMPLEMENTATION,
+                         "trainer_sha256": _PRE_COMPLETION_TRAINER}
     )
     pre_livemath = (
         settings.get("dataset") in {"harp", "math"}
-        and settings["trainer_sha256"] == _PRE_COMPLETION_TRAINER
-        and existing == {**settings, "implementation_sha256": _PRE_LIVEMATH_IMPLEMENTATION}
+        and _legacy_policy(settings)
+        and _compatible_legacy_trainer(settings, _PRE_COMPLETION_TRAINER)
+        and existing == {**settings, "implementation_sha256": _PRE_LIVEMATH_IMPLEMENTATION,
+                         "trainer_sha256": _PRE_COMPLETION_TRAINER}
+    )
+    pre_edit_guard = (
+        _legacy_policy(settings)
+        and _compatible_legacy_trainer(settings, _PRE_EDIT_GUARD_TRAINER)
+        and existing == {**settings, "implementation_sha256": _PRE_EDIT_GUARD_IMPLEMENTATION,
+                         "trainer_sha256": _PRE_EDIT_GUARD_TRAINER}
     )
     if (existing != settings and not single_set_pre_holdout and not majority_pre_pooled
-            and not pre_completion and not pre_livemath):
+            and not pre_completion and not pre_livemath and not pre_edit_guard):
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             path = run_dir / RECOVERY_RECORD

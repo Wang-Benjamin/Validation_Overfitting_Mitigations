@@ -1,4 +1,4 @@
-"""Bounded HARP evidence for upstream slow and optimizer-memory updates.
+"""Bounded training evidence for slow and optimizer-memory updates.
 
 The sampled tasks, paired outcomes, skills, and final answers remain intact.
 Only duplicated trajectories and reasoning middles can leave the optimizer's
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ContextBudgetError, shorten_middle
@@ -55,7 +55,9 @@ def _messages(pairs: list[dict], *, prev_skill: str, curr_skill: str,
 
 
 def fit_longitudinal_pairs(adapter: Any, pairs: list[dict], *, prev_skill: str, curr_skill: str,
-                           previous_memory: str, stage: str, out_dir: str | Path) -> list[dict]:
+                           previous_memory: str, stage: str, out_dir: str | Path,
+                           message_builder: Callable[[list[dict]], list[dict]] | None = None,
+                           max_tokens: int = 16384) -> list[dict]:
     """Keep every comparison task and fit only its optional evidence to context."""
     if stage not in {"slow_update", "meta_skill"}:
         raise ValueError(f"Unknown longitudinal optimizer stage {stage!r}")
@@ -69,6 +71,8 @@ def fit_longitudinal_pairs(adapter: Any, pairs: list[dict], *, prev_skill: str, 
     records: list[dict] = []
 
     def render() -> list[dict]:
+        if message_builder is not None:
+            return message_builder(view)
         return _messages(view, prev_skill=prev_skill, curr_skill=curr_skill,
                          previous_memory=previous_memory, stage=stage)
 
@@ -82,7 +86,7 @@ def fit_longitudinal_pairs(adapter: Any, pairs: list[dict], *, prev_skill: str, 
 
     def fits() -> bool:
         try:
-            backend.ensure_budget(render(), max_tokens=16384)
+            backend.ensure_budget(render(), max_tokens=max_tokens)
             return True
         except ContextBudgetError:
             return False
@@ -114,6 +118,25 @@ def fit_longitudinal_pairs(adapter: Any, pairs: list[dict], *, prev_skill: str, 
                         "original_chars": len(original), "reflection_chars": len(shortened),
                         "keep_chars": keep_chars, "reason": "reasoning middle omitted; final answer retained"})
         if fits():
+            save()
+            return view
+    # Grounded references are optional explanation text. The correct answer
+    # and complete question remain mandatory even in the smallest view.
+    for keep_chars in (2048, 1024, 512, 256, 128):
+        changed = False
+        for pair, raw in zip(view, pairs):
+            reference = pair.get("training_reference")
+            if reference is None:
+                continue
+            original = str(raw["training_reference"].get("solution") or "")
+            shortened = shorten_middle(original, keep_chars)
+            if len(shortened) < len(reference.get("solution", "")):
+                reference["solution"] = shortened
+                changed = True
+                records.append({"id": pair["id"], "field": "training_reference.solution",
+                                "original_chars": len(original), "reflection_chars": len(shortened),
+                                "keep_chars": keep_chars, "reason": "training reference explanation shortened"})
+        if changed and fits():
             save()
             return view
     save()

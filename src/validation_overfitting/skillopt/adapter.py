@@ -23,6 +23,7 @@ from ..evaluation.grading import grade_many
 from ..utils.io import _atomic_write, _json_bytes
 from .text_integrity import validate_generated_text
 from .context import ContextBudgetError, OptimizerResponseError, fit_reflection_item
+from .edit_guard import EDIT_INSTRUCTIONS, edit_context
 
 
 def safe_id(example_id: str) -> str:
@@ -195,10 +196,12 @@ class HarpAdapter(EnvAdapter):
         return sorted({item["task_type"] for item in self.dataloader.train_items}) or [self.dataloader.bundle.name]
 
     def get_error_minibatch_prompt(self) -> str:
-        return super().get_error_minibatch_prompt() + "\n\n" + self._math_prompt()
+        return (super().get_error_minibatch_prompt() + "\n\n" + self._math_prompt()
+                + ("\n\n" + EDIT_INSTRUCTIONS if self.config.get("guard_fast_edits") else ""))
 
     def get_success_minibatch_prompt(self) -> str:
-        return super().get_success_minibatch_prompt() + "\n\n" + self._math_prompt()
+        return (super().get_success_minibatch_prompt() + "\n\n" + self._math_prompt()
+                + ("\n\n" + EDIT_INSTRUCTIONS if self.config.get("guard_fast_edits") else ""))
 
     @staticmethod
     def _math_prompt() -> str:
@@ -233,6 +236,7 @@ class HarpAdapter(EnvAdapter):
         buffer = kwargs.get("step_buffer_context", "")
         meta = format_meta_skill_context(kwargs.get("meta_skill_context", ""))
         prompts = {"failure": self.get_error_minibatch_prompt(), "success": self.get_success_minibatch_prompt()}
+        optimizer_skill = edit_context(skill_content) if self.config.get("guard_fast_edits") else skill_content
         records: list[dict] = []
 
         def view(row: dict) -> dict:
@@ -251,7 +255,7 @@ class HarpAdapter(EnvAdapter):
             for row in group:
                 persist(row)
             label = "Failed" if kind == "failure" else "Successful"
-            user = f"## Current Skill\n{skill_content}\n\n## Edits Budget\nProduce at most L={self.edit_budget} edits.\n\n"
+            user = f"## Current Skill\n{optimizer_skill}\n\n## Edits Budget\nProduce at most L={self.edit_budget} edits.\n\n"
             if buffer.strip():
                 user += f"## Previous Steps in This Epoch\n{buffer}\n\n"
             if meta:
@@ -337,7 +341,7 @@ class HarpAdapter(EnvAdapter):
             method = shared.run_error_analyst_minibatch if kind == "failure" else shared.run_success_analyst_minibatch
             scope = self.backend.operation(f"{base_operation}/reflect/{root.name}/{tag}") if self.backend else nullcontext()
             with scope:
-                result = method(skill_content, group, str(prediction_dir), edit_budget=self.edit_budget,
+                result = method(optimizer_skill, group, str(prediction_dir), edit_budget=self.edit_budget,
                     system_prompt=prompts[kind], step_buffer_context=buffer,
                     meta_skill_context=kwargs.get("meta_skill_context", ""),
                     update_mode="patch", skill_aware_reflection=False)

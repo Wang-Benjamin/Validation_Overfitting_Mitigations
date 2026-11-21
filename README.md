@@ -284,6 +284,63 @@ Standard outputs go under `results_v7/livemath/skillopt/qwen/`; the ensemble
 adds `holdouts_3_majority_pooled/`. Each run records the dataset source, ordered
 split IDs and hashes, and selected validation/holdout IDs in `manifest.json`.
 
+## LiveMath v4 optimizer fixes
+
+Use a fresh v4 run to address blocked fast edits and ungrounded slow guidance.
+The dataset's exact 35/17/125 split, Qwen3-4B settings, validation acceptance
+rules, and epoch-end test schedule are retained.
+
+| Configuration | Fast edit guard | Training-grounded slow updates | Output root |
+| --- | --- | --- | --- |
+| `configs/skillopt_livemath_edit_guard.yaml` | Enabled | Disabled | `results_v8_edit_guard/` |
+| `configs/skillopt_livemath_grounded.yaml` | Enabled | Enabled | `results_v8/` |
+| `configs/skillopt_livemath_grounded_multi_holdout.yaml` | Enabled | Enabled; three pooled-majority holdouts | `results_v8/` |
+
+All three configurations use the full validation split. The edit-only config
+supports an ablation before enabling the complete patch. Policy flags are
+`guard_fast_edits` and `grounded_slow_updates`; existing configs default to
+both disabled. The v4 protocol identifiers differ from v3 and from each other.
+Existing v3 artifacts cannot be resumed into v4 in place.
+
+From the repository root, with the existing Qwen endpoint running:
+
+```bash
+# Start a fresh 10-epoch run, seed 0, using both fixes.
+CONFIG=configs/skillopt_livemath_grounded.yaml bash scripts/server/skillopt.sh run \
+  --model qwen --dataset livemath --seed 0 --validation-fraction 1.0 --epochs 10
+
+# Resume an interrupted run with the same policy and selection.
+CONFIG=configs/skillopt_livemath_grounded.yaml bash scripts/server/skillopt.sh resume \
+  --model qwen --dataset livemath --seed 0 --validation-fraction 1.0
+
+# After completion, add 10 epochs (10 becomes 20).
+CONFIG=configs/skillopt_livemath_grounded.yaml bash scripts/server/skillopt.sh extend \
+  --model qwen --dataset livemath --seed 0 --validation-fraction 1.0 --additional-epochs 10
+```
+
+For the ensemble, use `configs/skillopt_livemath_grounded_multi_holdout.yaml`
+in all three commands. For the edit-only ablation, use
+`configs/skillopt_livemath_edit_guard.yaml`. Keep the selected config for every
+resume or extension. Omitting `--seed 0` runs all three configured seeds.
+
+The fast guard labels the editable body separately from read-only guidance.
+It filters inapplicable merged edits before ranking and allows one bounded
+model-authored repair request. It records the original pool, per-edit reasons,
+repair request/result, and eligible pool under `native/steps/step_*/edit_guard/`.
+`steps.csv` includes eligible, filtered, applied, and skipped edit counts and
+whether repair was attempted. A candidate identical to the current skill is
+`skip_no_change`, not a validation rejection.
+
+Grounded slow reflection resolves sampled IDs exclusively against training
+examples and includes their correct answers and private theorem/proof references.
+Structured output cites supporting training IDs and specifies an observed
+error, applicability, procedure, and check. Only applicability/procedure/check
+text is rendered into the target skill. A `keep` decision records
+`skip_keep_guidance` and retains the current guidance. These structural checks
+do not prove mathematical quality; validation still decides acceptance.
+Raw and fitted evidence, exact transmitted prompts, and reference truncation
+records remain under `native/slow_update/epoch_*/evidence/slow_update/`.
+
 ## HARP protocol and metrics
 
 The [HARP loader](src/validation_overfitting/datasets/harp.py) downloads the

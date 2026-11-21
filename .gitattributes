@@ -1,0 +1,2 @@
+# A unified diff represents an unchanged empty line with a single space.
+src/validation_overfitting/skillopt/_vendor/trainer.patch whitespace=-blank-at-eol

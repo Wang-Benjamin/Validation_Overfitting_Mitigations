@@ -90,6 +90,8 @@ class SkillOptConfig:
     optimizer_max_tokens: int | None = None
     validation_holdouts: int = 1
     validation_holdout_strategy: str = "majority"
+    guard_fast_edits: bool = False
+    grounded_slow_updates: bool = False
 
     def __post_init__(self) -> None:
         converted_models = tuple(
@@ -129,9 +131,11 @@ class SkillOptConfig:
             raise ValueError(f"validation_holdout_strategy must be one of {HOLDOUT_STRATEGIES}")
         if self.validation_holdout_strategy != "majority" and self.validation_holdouts < 2:
             raise ValueError("majority_pooled requires at least two validation_holdouts")
-        for name in ("use_slow_update", "use_meta_skill"):
+        for name in ("use_slow_update", "use_meta_skill", "guard_fast_edits", "grounded_slow_updates"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
+        if self.grounded_slow_updates and not self.use_slow_update:
+            raise ValueError("grounded_slow_updates requires use_slow_update")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
             raise ValueError("seeds must be nonempty and unique")
         for seed in self.seeds:
@@ -167,6 +171,9 @@ class SkillOptConfig:
             settings.pop("validation_holdouts")
         if self.validation_holdout_strategy == "majority":
             settings.pop("validation_holdout_strategy")
+        for name in ("guard_fast_edits", "grounded_slow_updates"):
+            if not getattr(self, name):
+                settings.pop(name)
         return settings
 
 

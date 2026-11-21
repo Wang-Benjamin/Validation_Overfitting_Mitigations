@@ -31,6 +31,8 @@ EVENT_COLUMNS = [
     "candidate_validation_correct_delta", "validation_gate_passed", "validation_wins",
     "regression_numerator", "regression_denominator", "regression_rate",
     "cumulative_regression_numerator", "cumulative_regression_denominator", "cumulative_regression_rate",
+    "eligible_edit_count", "filtered_edit_count", "applied_edit_count", "skipped_edit_count",
+    "edit_regeneration_attempted",
 ]
 SUMMARY_METRICS = (
     "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",

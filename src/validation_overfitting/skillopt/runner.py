@@ -109,6 +109,12 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         implementation.update(str(path.relative_to(source)).encode())
         implementation.update(path.read_bytes())
     protocol = PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1)
+    if config.guard_fast_edits or config.grounded_slow_updates:
+        protocol = dataset.name + "_skillopt_v4"
+        if config.guard_fast_edits:
+            protocol += "_edit_guard_v1"
+        if config.grounded_slow_updates:
+            protocol += "_grounded_slow_v1"
     if config.validation_holdouts > 1:
         protocol += f"_multi_holdout_{config.validation_holdouts}"
         if config.validation_holdout_strategy != "majority":
@@ -279,6 +285,13 @@ class ExperimentObserver:
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
             "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
         }
+        if "n_edits_eligible" in record:
+            summary = record.get("edit_apply_summary", {})
+            event.update(eligible_edit_count=record["n_edits_eligible"],
+                         filtered_edit_count=record.get("n_edits_filtered", 0),
+                         applied_edit_count=summary.get("applied", 0),
+                         skipped_edit_count=summary.get("skipped", 0),
+                         edit_regeneration_attempted=record.get("edit_regeneration_attempted", False))
         if "holdout_accuracies" in previous:
             event["holdout_accuracies"] = (record["candidate_holdout_accuracies"] if accepted
                                            else previous["holdout_accuracies"])

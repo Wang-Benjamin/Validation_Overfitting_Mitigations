@@ -11,6 +11,32 @@ from validation_overfitting.config import DatasetConfig, ModelConfig
 from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModelConfig, load_config
 
 
+def test_optimizer_fix_configs_are_opt_in_and_protocols_are_distinct():
+    from dataclasses import replace
+    from validation_overfitting.skillopt.runner import _settings
+    root = Path(__file__).resolve().parents[2]
+    legacy = load_config(root / "configs/skillopt_livemath.yaml")
+    guarded = load_config(root / "configs/skillopt_livemath_edit_guard.yaml")
+    grounded = load_config(root / "configs/skillopt_livemath_grounded.yaml")
+    ensemble = load_config(root / "configs/skillopt_livemath_grounded_multi_holdout.yaml")
+    assert not legacy.guard_fast_edits and not legacy.grounded_slow_updates
+    assert guarded.guard_fast_edits and not guarded.grounded_slow_updates
+    assert grounded.guard_fast_edits and grounded.grounded_slow_updates
+    assert grounded.datasets == ensemble.datasets == legacy.datasets
+    assert grounded.models == ensemble.models == legacy.models
+    assert grounded.validation_fractions == guarded.validation_fractions == (1.0,)
+    assert ensemble.validation_holdouts == 3 and ensemble.validation_holdout_strategy == "majority_pooled"
+    protocols = [_settings(c, c.models[0], c.datasets[0], 0, 1.0, 10)["protocol"]
+                 for c in (legacy, guarded, grounded, ensemble)]
+    assert len(set(protocols)) == 4
+    assert protocols[0] == "livemath_skillopt_v3_text_integrity"
+    assert all("v4" in p for p in protocols[1:])
+    with pytest.raises(ValueError, match="requires use_slow_update"):
+        replace(grounded, use_slow_update=False)
+    with pytest.raises(ValueError, match="must be a boolean"):
+        replace(grounded, guard_fast_edits="yes")
+
+
 def config(**kwargs):
     return SkillOptConfig(
         models=(SkillOptModelConfig(name="fixture", model="openai/fixture", api_base="http://fake/v1"),),

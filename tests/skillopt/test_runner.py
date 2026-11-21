@@ -160,6 +160,51 @@ def _execute(config, **kwargs):
     return runner.execute(config, plot=False, **kwargs)[0]
 
 
+def test_guard_noops_skip_validation_and_resume_extend_cleanly(tmp_path, monkeypatch, world):
+    import skillopt.model
+    calls = []
+    def repair(**kwargs):
+        calls.append(kwargs)
+        return json.dumps({"edits": []}), {}
+    monkeypatch.setattr(skillopt.model, "chat_optimizer", repair)
+    monkeypatch.setattr(trainer, "merge_patches", lambda *a, **kw: {
+        "edits": [{"op": "replace", "target": "missing target", "content": "New rule."}]})
+    config = _config(tmp_path, epochs=2, guard_fast_edits=True, use_slow_update=False, use_meta_skill=False)
+    summary = _execute(config)
+    assert summary["completed_epochs"] == 2 and summary["accepted_updates"] == 0
+    updates = [row for row in reports.event_rows(_run_dir(config)) if row["record_type"] == "update"]
+    assert [row["action"] for row in updates] == ["skip_no_change"] * 2
+    assert all(row["candidate_validation_accuracy"] is None for row in updates)
+    assert all(row["applied_edit_count"] == 0 and row["filtered_edit_count"] == 1 for row in updates)
+    validation = [row for row in world.rollout_calls if row["split"] == "validation"]
+    assert len(validation) == 1  # baseline only
+    _execute(config, action="resume")
+    assert len(calls) == 2
+    extended = _execute(config, action="extend", additional_epochs=1)
+    assert extended["completed_epochs"] == 3 and len(calls) == 3
+
+
+def test_guard_removes_protected_targets_before_ranking(tmp_path, monkeypatch, world):
+    import skillopt.model
+    monkeypatch.setattr(skillopt.model, "chat_optimizer", lambda **kw: (json.dumps({"edits": []}), {}))
+    bad = {"op": "insert_after", "target": "<!-- SLOW_UPDATE_START -->", "content": "Bad placement."}
+    good = {"op": "append", "content": "FAST_STEP_0001"}
+    monkeypatch.setattr(trainer, "merge_patches", lambda *a, **kw: {"edits": [bad, good]})
+    ranked = []
+    def rank(skill, patch, **kwargs):
+        assert "EDITABLE BODY" in skill and "READ-ONLY GUIDANCE" in skill
+        assert patch["edits"] == [good]
+        ranked.append(patch)
+        return patch
+    monkeypatch.setattr(trainer, "rank_and_select", rank)
+    config = _config(tmp_path, epochs=1, guard_fast_edits=True, use_meta_skill=False)
+    summary = _execute(config)
+    assert summary["completed_epochs"] == 1 and len(ranked) == 1
+    row = next(row for row in reports.event_rows(_run_dir(config)) if row["record_type"] == "update")
+    assert row["applied_edit_count"] == 1 and row["filtered_edit_count"] == 1
+    assert row["generated_edit_count"] == 2 and row["selected_edit_count"] == row["eligible_edit_count"] == 1
+
+
 def _history(config):
     return _json(_run_dir(config) / "native" / "history.json")
 

@@ -211,3 +211,35 @@ def test_livemath_addition_preserves_previously_adopted_completion_record(tmp_pa
     (tmp_path / COMPLETION_RECOVERY_RECORD).write_text(json.dumps(record))
     with pytest.raises(ValueError, match="recovery settings differ"):
         check_run_settings(tmp_path, current)
+
+
+def test_v4_changes_refuse_in_place_adoption_before_writing_files(tmp_path):
+    from validation_overfitting.skillopt.migration import _PRE_EDIT_GUARD_IMPLEMENTATION, _PRE_EDIT_GUARD_TRAINER
+    saved = {**settings(), "protocol": "livemath_skillopt_v3_text_integrity", "dataset": "livemath",
+             "implementation_sha256": _PRE_EDIT_GUARD_IMPLEMENTATION,
+             "trainer_sha256": _PRE_EDIT_GUARD_TRAINER}
+    (tmp_path / "config.json").write_text(json.dumps(saved))
+    before = snapshot(tmp_path)
+    current = {**saved, "protocol": "livemath_skillopt_v4_edit_guard_v1",
+               "training": {"guard_fast_edits": True}}
+    with pytest.raises(ValueError, match="cannot be upgraded in place"):
+        prepare_run(tmp_path, current)
+    assert snapshot(tmp_path) == before
+
+
+def test_previous_v3_source_still_resumes_with_both_new_policies_disabled(tmp_path):
+    from pathlib import Path
+    from validation_overfitting.skillopt.config import load_config
+    from validation_overfitting.skillopt.runner import _settings
+    from validation_overfitting.skillopt.migration import _PRE_EDIT_GUARD_IMPLEMENTATION, _PRE_EDIT_GUARD_TRAINER
+    config = load_config(Path(__file__).resolve().parents[2] / "configs/skillopt_livemath.yaml")
+    current = _settings(config, config.models[0], config.datasets[0], 0, 1.0, 10)
+    previous = {**current, "implementation_sha256": _PRE_EDIT_GUARD_IMPLEMENTATION,
+                "trainer_sha256": _PRE_EDIT_GUARD_TRAINER}
+    (tmp_path / "config.json").write_text(json.dumps(previous))
+    before = snapshot(tmp_path)
+    prepare_run(tmp_path, current)
+    check_run_settings(tmp_path, current)
+    assert snapshot(tmp_path) == before
+    with pytest.raises(ValueError):
+        check_run_settings(tmp_path, {**current, "trainer_sha256": "unknown-trainer"})

@@ -40,6 +40,8 @@ results_v5/*/*
 # SkillOpt experiments and endpoint smoke checks are reproducible local output.
 results_v6/
 results_v7/
+results_v8/
+results_v8_edit_guard/
 runs_skillopt_smoke/
 runs_skillopt_smoke_v7/
 pilots/

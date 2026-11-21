@@ -320,16 +320,22 @@ class CachedBackend:
             raise OptimizerResponseError(
                 f"Invalid optimizer JSON in {stage}: {exc}; inspect saved call {record['cache_key']}") from exc
         validate_generated_text(parsed, field=f"$[{json.dumps(stage)}]")
+        if stage == "grounded_slow_update":
+            from .grounded import validate_grounded_result
+            payload = json.loads(record["request"]["messages"][-1]["content"])
+            allowed = {sample["training_reference"]["example_id"] for sample in payload["samples"]}
+            validate_grounded_result(parsed, allowed)
         if stage in {"preflight_optimizer", "preflight_optimizer_grammar"} and parsed != {"ready": True}:
             raise OptimizerResponseError(
                 f"Optimizer failed the JSON preflight; inspect saved call {record['cache_key']}")
         expected = {"analyst": ("patch", dict), "merge": ("edits", list),
+                    "edit_regeneration": ("edits", list),
                     "ranking": ("selected_indices", list), "slow_update": ("slow_update_content", str),
                     "meta_skill": ("meta_skill_content", str)}.get(stage)
         if expected and not isinstance(parsed.get(expected[0]), expected[1]):
             raise OptimizerResponseError(
                 f"Optimizer JSON in {stage} is missing {expected[0]!r}; inspect saved call {record['cache_key']}")
-        if stage in {"analyst", "merge"}:
+        if stage in {"analyst", "merge", "edit_regeneration"}:
             edits = parsed["patch"].get("edits") if stage == "analyst" else parsed["edits"]
             if (not isinstance(edits, list)
                     or any(not isinstance(edit, dict)

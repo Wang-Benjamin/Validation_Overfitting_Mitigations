@@ -1,0 +1,59 @@
+{
+  "skill": "\n\n<!-- SLOW_UPDATE_START -->\nWhen you encounter a mathematical problem, carefully analyze the definitions and theorems provided. Break down the problem into smaller, manageable parts. Use logical reasoning to connect the given information to the correct answer. If the problem involves a theorem or formula, ensure you understand its conditions and implications. For complex problems, consider multiple approaches and verify your reasoning step by step. Always check if the answer aligns with the problem's requirements and the given conditions.\n<!-- SLOW_UPDATE_END -->\n",
+  "patches": [
+    {
+      "edits": [
+        {
+          "op": "insert_after",
+          "target": "When you encounter a mathematical problem, carefully analyze the definitions and theorems provided.",
+          "content": "Always verify that the answer matches the exact conditions and implications of the theorem. If the theorem states that certain conditions are equivalent, ensure the answer reflects this equivalence.",
+          "support_count": 8,
+          "source_type": "failure"
+        },
+        {
+          "op": "replace",
+          "target": "Use logical reasoning to connect the given information to the correct answer.",
+          "content": "Use logical reasoning to connect the given information to the correct answer. If the problem involves a theorem, ensure you understand its conditions and implications and that the answer aligns with them.",
+          "support_count": 8,
+          "source_type": "failure"
+        }
+      ]
+    },
+    {
+      "edits": [
+        {
+          "op": "insert_after",
+          "target": "When you encounter a mathematical problem, carefully analyze the definitions and theorems provided.",
+          "content": "Ensure that your final answer is explicitly stated and aligns with the mathematical conclusions derived from the problem's conditions and theorems.",
+          "support_count": 8,
+          "source_type": "failure"
+        },
+        {
+          "op": "insert_after",
+          "target": "Use logical reasoning to connect the given information to the correct answer.",
+          "content": "Always double-check that your final answer is consistent with the problem's requirements and the mathematical principles involved.",
+          "support_count": 8,
+          "source_type": "failure"
+        }
+      ]
+    },
+    {
+      "edits": [
+        {
+          "op": "insert_after",
+          "target": "When you encounter a mathematical problem, carefully analyze the definitions and theorems provided.",
+          "content": "Apply known theorems and their implications to determine relationships between properties. Use specific mathematical conditions and structures to classify or solve problems.",
+          "support_count": 6,
+          "source_type": "success"
+        },
+        {
+          "op": "insert_after",
+          "target": "For complex problems, consider multiple approaches and verify your reasoning step by step.",
+          "content": "Always end with <answer>choice label</answer> to indicate the final answer.",
+          "support_count": 8,
+          "source_type": "failure"
+        }
+      ]
+    }
+  ]
+}

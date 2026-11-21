@@ -16,6 +16,8 @@ from __future__ import annotations
 # Locally patched from Microsoft SkillOpt; provenance and patch scope: UPSTREAM.md.
 from ..compat import atomic_json, atomic_text, save_runtime_snapshot
 from ..longitudinal import fit_longitudinal_pairs
+from ..edit_guard import edit_context, guard_patch
+from ..grounded import run_grounded_slow_update
 
 import glob
 import json
@@ -1459,6 +1461,14 @@ class ReflACTTrainer:
                 merged_items = get_payload_items(merged_patch, update_mode)
                 n_edits_merged = len(merged_items)
                 step_rec["n_edits_merged"] = n_edits_merged
+                if cfg.get("guard_fast_edits", False) and update_mode == "patch":
+                    merged_patch, guard_record = guard_patch(
+                        current_skill, merged_patch, backend=getattr(adapter, "backend", None),
+                        dataset=adapter.get_dataloader().bundle.name, out_dir=step_dir,
+                    )
+                    step_rec.update(guard_record)
+                    notify("optimizer_check")
+                    merged_items = get_payload_items(merged_patch, update_mode)
                 step_rec["timing"]["aggregate_s"] = round(time.time() - t_phase, 1)
                 print(f"    [3/6 done] merged {n_edits_merged} {payload_label(update_mode)}")
 
@@ -1503,7 +1513,8 @@ class ReflACTTrainer:
                         if global_step > cfg.get("schedule_total_steps", total_steps):
                             edit_budget = cfg.get("min_edit_budget", 2)
                     ranked_patch = rank_and_select(
-                        current_skill, merged_patch,
+                        edit_context(current_skill) if cfg.get("guard_fast_edits", False) else current_skill,
+                        merged_patch,
                         max_edits=edit_budget,
                         update_mode=update_mode,
                         meta_skill_context=active_meta_skill,
@@ -1615,6 +1626,19 @@ class ReflACTTrainer:
                         ),
                     }
                 step_rec["timing"]["update_s"] = round(time.time() - t_phase, 1)
+                if cfg.get("guard_fast_edits", False) and candidate_skill == current_skill:
+                    step_rec.update(action="skip_no_change", current_score=current_score,
+                                    best_score=best_score, best_step=best_step, skill_len=len(current_skill),
+                                    wall_time_s=round(time.time() - step_t0, 1))
+                    history.append(step_rec)
+                    _save_history(out_root, history)
+                    _save_skill(out_root, global_step, current_skill)
+                    _persist_runtime_state(global_step)
+                    notify("step", record=step_rec, skill=current_skill)
+                    with open(os.path.join(step_dir, "step_record.json"), "w") as f:
+                        json.dump(step_rec, f, indent=2, ensure_ascii=False)
+                    print("    [skip] no applicable change after edit guard — skill unchanged")
+                    continue
                 if (
                     update_mode == "rewrite_from_suggestions"
                     and rewrite_result is None
@@ -2004,22 +2028,28 @@ class ReflACTTrainer:
 
                     # 6. Optimizer analysis (with bounded training-only evidence).
                     slow_pairs = comparison_pairs
-                    if hasattr(getattr(adapter, "backend", None), "ensure_budget"):
+                    if cfg.get("grounded_slow_updates", False):
+                        slow_result = run_grounded_slow_update(
+                            adapter, comparison_pairs, prev_skill=prev_skill, curr_skill=current_skill,
+                            previous_memory=existing_guidance, out_dir=slow_dir,
+                        )
+                    elif hasattr(getattr(adapter, "backend", None), "ensure_budget"):
                         slow_pairs = fit_longitudinal_pairs(
                             adapter, comparison_pairs, prev_skill=prev_skill, curr_skill=current_skill,
                             previous_memory=existing_guidance, stage="slow_update", out_dir=slow_dir,
                         )
-                    slow_result = run_slow_update(
-                        current_skill,
-                        results_prev,
-                        results_curr,
-                        slow_items,
-                        prev_skill=prev_skill,
-                        prev_slow_update_content=existing_guidance,
-                        prev_rollout_dir=prev_rollout_dir,
-                        curr_rollout_dir=curr_rollout_dir,
-                        comparison_pairs=slow_pairs,
-                    )
+                    if not cfg.get("grounded_slow_updates", False):
+                        slow_result = run_slow_update(
+                            current_skill,
+                            results_prev,
+                            results_curr,
+                            slow_items,
+                            prev_skill=prev_skill,
+                            prev_slow_update_content=existing_guidance,
+                            prev_rollout_dir=prev_rollout_dir,
+                            curr_rollout_dir=curr_rollout_dir,
+                            comparison_pairs=slow_pairs,
+                        )
                     notify("optimizer_check")
                     slow_time = round(time.time() - t_slow, 1)
 
@@ -2150,7 +2180,8 @@ class ReflACTTrainer:
                             )
                     else:
                         slow_result = slow_result or {}
-                        slow_result["action"] = "no_content"
+                        slow_result["action"] = ("skip_keep_guidance" if slow_result.get("decision") == "keep"
+                                                 else "no_content")
                         slow_result["time_s"] = slow_time
                         print(
                             f"    [slow update] no guidance produced, "
