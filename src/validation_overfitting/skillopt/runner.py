@@ -241,7 +241,12 @@ class ExperimentObserver:
             validation_accuracy = record.get("selection_hard") if accepted else previous["validation_accuracy"]
         native_eval = (self.run_dir / "native" / "steps" / f"step_{step:04d}" / "selection_eval"
                        if update_type == "fast" else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}" / "selection_eval")
-        validation_count = _read(self.run_dir / "manifest.json")["validation_size"] if native_eval.exists() else 0
+        validation_size = _read(self.run_dir / "manifest.json")["validation_size"]
+        validation_count = validation_size if native_eval.exists() else 0
+        recheck = record.get("recheck")
+        if recheck:
+            # Extra validation passes of the re-check gate count toward reuse.
+            validation_count += int(recheck.get("new_passes", 0)) * validation_size
         same_skill = version == measured["skill_version"]
         candidate_score = record.get("selection_hard")
         candidate_hash = record.get("candidate_hash")
@@ -253,6 +258,7 @@ class ExperimentObserver:
             "candidate_validation_accuracy": record.get("selection_hard"),
             "previous_validation_accuracy": previous["validation_accuracy"],
             "candidate_validation_delta": candidate_score - previous["validation_accuracy"] if candidate_score is not None else None,
+            "gate_recheck": recheck,
             "candidate_hash": candidate_hash,
             "candidate_repeated": any(row.get("candidate_hash") == candidate_hash for row in self.events)
                 if candidate_hash else None,
@@ -267,6 +273,10 @@ class ExperimentObserver:
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
             "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
         }
+        if recheck and recheck.get("screened_in"):
+            # The gate compared mean scores: record that comparison.
+            event["previous_validation_accuracy"] = recheck["incumbent_mean_score"]
+            event["candidate_validation_delta"] = candidate_score - recheck["incumbent_mean_score"]
         if self.candidate_tests and candidate_score is not None:
             # Measurement only: the candidate the gate just scored, on the full
             # test split. Results never reach the optimizer or the gate.

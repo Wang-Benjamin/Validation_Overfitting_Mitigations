@@ -140,6 +140,11 @@ class SkillOptConfig:
     # exec_timeout: 300). Calls that exceed it are scored wrong, so a slower
     # GPU than upstream's needs a larger value to measure the same thing.
     livemath_exec_timeout: int = 300
+    # Re-check before accepting (a mitigation; 0 = upstream's gate). With k,
+    # a candidate whose first validation pass beats the incumbent is measured
+    # k times, the incumbent (and best) skill topped up to k measurements, and
+    # the gate compares the means. Extra cost: target validation calls only.
+    gate_recheck_passes: int = 0
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -189,6 +194,9 @@ class SkillOptConfig:
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
         _integer("livemath_exec_timeout", self.livemath_exec_timeout, minimum=1)
+        _integer("gate_recheck_passes", self.gate_recheck_passes, minimum=0)
+        if self.gate_recheck_passes and self.slow_update_gate:
+            raise ValueError("gate_recheck_passes requires slow_update_gate: false")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):
             raise ValueError("seeds must be nonempty and unique")
         for seed in self.seeds:

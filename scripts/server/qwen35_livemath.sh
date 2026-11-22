@@ -11,11 +11,23 @@
 #   bash scripts/server/qwen35_livemath.sh status 0
 # The gpt-5.5 key is read from ~/.config/validation_overfitting/optimizer_api_key
 # (or OPTIMIZER_API_KEY_FILE) inside the run window, never from the command line.
+# VARIANT=recheck selects the re-check gate (configs/skillopt_livemath_recheck.yaml,
+# results_v10_recheck/); windows and logs get a _recheck suffix.
 set -euo pipefail
-CONFIG=configs/skillopt_livemath.yaml
+VARIANT="${VARIANT:-}"
+case "$VARIANT" in
+  "") CONFIG=configs/skillopt_livemath.yaml ;;
+  recheck) CONFIG=configs/skillopt_livemath_recheck.yaml ;;
+  *) echo "VARIANT must be empty or recheck" >&2; exit 2 ;;
+esac
 MODEL_NAME=qwen35
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"
+if [ -n "$VARIANT" ]; then
+  run_window_name() {  # model dataset seed fraction
+    echo "run_${1}_${2}_seed${3}_val${4}_${VARIANT}"
+  }
+fi
 
 # Qwen3.5 needs vLLM >= 0.17; the Qwen3 server env (vLLM 0.11) stays untouched.
 VLLM_ENV=vllm-qwen35
@@ -121,7 +133,7 @@ OPTIMIZER_API_KEY=\"\$(cat '$key_file')\" PYTHONUNBUFFERED=1 \
       exit 0
     fi
     vllm_ready || { echo "vLLM is not running; use: $0 start" >&2; exit 1; }
-    name="remeasure_seed$seed"
+    name="remeasure_seed$seed${VARIANT:+_$VARIANT}"
     command="cd '$REPO' && env OPENAI_API_KEY='$API_KEY' QWEN_API_BASE='http://localhost:$PORT/v1' \
 PYTHONUNBUFFERED=1 $python_command 2>&1 | tee -a '$LOG_DIR/$name.log'"
     if tmux_has_session exp; then

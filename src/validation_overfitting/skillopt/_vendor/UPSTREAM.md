@@ -25,6 +25,12 @@ imported from that exact installed upstream revision.
 - Redact generic and role-specific API credentials from saved configuration.
 - Fit slow/meta comparison evidence through the HARP adapter's bounded view,
   preserving all sampled questions, paired outcomes, skills, and final answers.
+- Optional re-check gate (`gate_recheck_passes`, default 0 = upstream): a
+  candidate whose first validation pass beats the incumbent is measured k
+  passes with fresh target samples, the current and best skills are topped up
+  to k passes, and the strict gate compares the means. Measurements persist in
+  the runtime state (`selection_passes`); an unmeasured slow-update skill is
+  measured from pass 1.
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

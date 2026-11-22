@@ -1087,6 +1087,7 @@ class ReflACTTrainer:
                     "progress": dict(progress),
                     "step_buffer": list(step_buffer),
                     "selection_cache": dict(sel_cache),
+                    "selection_passes": {key: dict(value) for key, value in sel_passes.items()},
                     "scheduler_state": scheduler.state_dict(),
                     "current_skill_path": os.path.join(
                         out_root, "skills", f"skill_v{last_completed_step:04d}.md",
@@ -1102,6 +1103,41 @@ class ReflACTTrainer:
 
         # ── Selection cache ──────────────────────────────────────────────
         sel_cache: dict[str, tuple[float, float]] = dict((runtime_state or {}).get("selection_cache", {}))
+        # Local: every real validation measurement, by skill hash and pass
+        # index (selection_cache also holds an unmeasured slow-update entry).
+        sel_passes: dict[str, dict[str, list[float]]] = {
+            key: dict(value) for key, value in (runtime_state or {}).get("selection_passes", {}).items()
+        }
+
+        def _pass_mean(skill_text: str, digest: str) -> tuple[float, float, float]:
+            values = list(sel_passes[digest].values())
+            hard = sum(value[0] for value in values) / len(values)
+            soft = sum(value[1] for value in values) / len(values)
+            return hard, soft, select_gate_score(
+                hard, soft, gate_metric, gate_mixed_weight, skill_content=skill_text,
+                use_semantic_density=use_semantic_density,
+                semantic_density_weight=semantic_density_weight, leading_words=leading_words,
+            )
+
+        def _top_up(skill_text: str, digest: str) -> int:
+            """Measure passes 1..k missing for this skill; returns new passes."""
+            have = sel_passes.setdefault(digest, {})
+            added = 0
+            for index in range(1, recheck_passes + 1):
+                if str(index) in have:
+                    continue
+                # A distinct operation per pass: fresh samples, resumable.
+                notify("stage", name=f"recheck/{digest[:16]}/pass{index}")
+                recheck_env, _ = _build_eval_env(
+                    split="valid_seen", env_num=cfg["sel_env_num"], seed=seed,
+                )
+                recheck_results = adapter.rollout(
+                    recheck_env, skill_text,
+                    os.path.join(out_root, "recheck", digest[:16], f"pass_{index}"),
+                )
+                have[str(index)] = list(compute_score(recheck_results))
+                added += 1
+            return added
         for rec in history:
             sh = rec.get("candidate_hash", "")
             if sh and rec.get("selection_hard") is not None:
@@ -1146,6 +1182,16 @@ class ReflACTTrainer:
         slow_gate_with_selection = bool(
             cfg.get("slow_update_gate_with_selection", False)
         )
+        # Local: re-check before accepting (validation_overfitting). 0 keeps
+        # upstream's single-measurement gate. With k > 0, a candidate whose
+        # first validation pass beats the incumbent is measured k passes in
+        # total, the current and best skills are topped up to k passes, and
+        # the gate compares mean scores. Fresh target samples per pass.
+        recheck_passes = int(cfg.get("gate_recheck_passes", 0) or 0)
+        if recheck_passes < 0:
+            raise ValueError("gate_recheck_passes must be >= 0")
+        if recheck_passes and (slow_gate_with_selection or not use_gate):
+            raise ValueError("gate_recheck_passes needs the strict gate and ungated slow updates")
         print(
             "  [slow update] acceptance="
             + ("gated (selection-set validation)"
@@ -1176,6 +1222,7 @@ class ReflACTTrainer:
             best_score = current_score
             sh = skill_hash(skill_init)
             sel_cache[sh] = (baseline_hard, baseline_soft)
+            sel_passes.setdefault(sh, {})["1"] = [baseline_hard, baseline_soft]
             current_origin = "initial_skill"
             best_origin = "initial_skill"
             _persist_runtime_state(0)
@@ -1623,6 +1670,44 @@ class ReflACTTrainer:
                     sel_results = adapter.rollout(sel_env, candidate_skill, sel_eval_dir)
                     cand_hard, cand_soft = compute_score(sel_results)
                     sel_cache[cand_hash] = (cand_hard, cand_soft)
+                    sel_passes.setdefault(cand_hash, {}).setdefault("1", [cand_hard, cand_soft])
+
+                if recheck_passes:
+                    first_score = select_gate_score(
+                        cand_hard, cand_soft, gate_metric, gate_mixed_weight,
+                        skill_content=candidate_skill,
+                        use_semantic_density=use_semantic_density,
+                        semantic_density_weight=semantic_density_weight,
+                        leading_words=leading_words,
+                    )
+                    recheck_rec = {
+                        "passes": recheck_passes, "screened_in": first_score > current_score,
+                        "candidate_first_hard": cand_hard,
+                        "incumbent_score_before": current_score, "best_score_before": best_score,
+                    }
+                    if recheck_rec["screened_in"]:
+                        current_hash = skill_hash(current_skill)
+                        best_hash = skill_hash(best_skill)
+                        new_passes = _top_up(candidate_skill, cand_hash)
+                        new_passes += _top_up(current_skill, current_hash)
+                        if best_hash != current_hash:
+                            new_passes += _top_up(best_skill, best_hash)
+                        notify("stage", name=f"epoch_{epoch:04d}/step_{global_step:04d}")
+                        cand_hard, cand_soft, _ = _pass_mean(candidate_skill, cand_hash)
+                        sel_cache[cand_hash] = (cand_hard, cand_soft)
+                        current_score = _pass_mean(current_skill, current_hash)[2]
+                        best_score = _pass_mean(best_skill, best_hash)[2]
+                        recheck_rec.update(
+                            new_passes=new_passes, candidate_mean_hard=cand_hard,
+                            candidate_pass_hards=[value[0] for value in sel_passes[cand_hash].values()],
+                            incumbent_mean_score=current_score, best_mean_score=best_score,
+                        )
+                        print(
+                            f"    [6/6 RECHECK] {recheck_passes} passes: candidate "
+                            f"{recheck_rec['candidate_first_hard']:.4f} -> mean {cand_hard:.4f}; "
+                            f"incumbent {recheck_rec['incumbent_score_before']:.4f} -> mean {current_score:.4f}"
+                        )
+                    step_rec["recheck"] = recheck_rec
 
                 step_rec["selection_hard"] = cand_hard
                 step_rec["selection_soft"] = cand_soft

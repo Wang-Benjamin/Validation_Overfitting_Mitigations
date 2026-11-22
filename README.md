@@ -344,6 +344,26 @@ against the retained skill (test with an item-level standard error),
 *validation-to-test gap*. Passes run round-robin over skills, so a stopped
 re-measurement is balanced and `--report` summarizes it; rerunning resumes.
 
+**Mitigation: re-check gate.** `gate_recheck_passes: k` (default 0, upstream's
+gate) changes only the accept decision. A candidate whose first validation pass
+beats the incumbent is measured k passes in total with fresh target samples,
+the current and best skills are topped up to k passes (their earlier passes are
+reused), and the strict gate compares the means; the incumbent's score is
+thereafter its mean, so one lucky pass cannot block later candidates. Only
+target validation calls are added (counted in
+`cumulative_validation_evaluations`); optimizer calls are unchanged. Each step
+records the decision in `step_record.json` → `recheck` and in
+`metrics/events.jsonl` → `gate_recheck`.
+[`configs/skillopt_livemath_recheck.yaml`](configs/skillopt_livemath_recheck.yaml)
+is the LiveMathematicianBench configuration with k = 4, writing to
+`results_v10_recheck/`:
+
+```bash
+VARIANT=recheck bash scripts/server/qwen35_livemath.sh run 0
+VARIANT=recheck bash scripts/server/qwen35_livemath.sh extend 0 8
+VARIANT=recheck bash scripts/server/qwen35_livemath.sh remeasure 0
+```
+
 **Differences from upstream**, besides those listed above:
 
 - *Backported fix (upstream #309).* At the pinned commit the rollout writes

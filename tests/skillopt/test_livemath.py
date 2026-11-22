@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -113,8 +115,12 @@ def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
     assert calls[-1] == ["a", "b"]
 
 
-def _fake_endpoints(monkeypatch):
-    """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5."""
+def _fake_endpoints(monkeypatch, *, lucky=False):
+    """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5.
+
+    lucky=True: a CHECK skill is right only the first time it sees a prompt
+    (one lucky validation pass), and the initial skill is right on even
+    question numbers (a stable ~50%)."""
     from skillopt.model import openai_compatible_backend as transport
     from validation_overfitting.skillopt import runner
 
@@ -141,6 +147,9 @@ def _fake_endpoints(monkeypatch):
             "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
 
+    seen: set = set()
+    lock = threading.Lock()
+
     def target_create(**request):
         target_requests.append(request)
         system, user = request["messages"][0]["content"], request["messages"][-1]["content"]
@@ -148,7 +157,15 @@ def _fake_endpoints(monkeypatch):
             return response("ready")
         right = next(line[0] for line in user.splitlines() if line[1:].startswith(". right"))
         wrong = next(line[0] for line in user.splitlines() if line[1:].startswith(". wrong"))
-        return response(f"<answer>{right if 'CHECK:' in system else wrong}</answer>")
+        correct = "CHECK:" in system
+        if lucky:
+            if correct:
+                with lock:
+                    correct = (system, user) not in seen
+                    seen.add((system, user))
+            else:
+                correct = int(re.search(r"QUESTION \d+:(\d+):", user).group(1)) % 2 == 0
+        return response(f"<answer>{right if correct else wrong}</answer>")
 
     def optimizer_create(**request):
         optimizer_requests.append(request)
@@ -173,7 +190,7 @@ def _fake_endpoints(monkeypatch):
     return target_requests, optimizer_requests
 
 
-def _run_fixture(tmp_path, *, epochs):
+def _run_fixture(tmp_path, *, epochs, **overrides):
     from validation_overfitting.skillopt import runner
 
     config = SkillOptConfig(
@@ -186,7 +203,7 @@ def _run_fixture(tmp_path, *, epochs):
         datasets=(DatasetConfig("livemath", split="skillopt_id_split"),), seeds=(3,),
         validation_fractions=(1.0,), epochs=epochs, train_examples="all", batch_size=40, minibatch_size=8,
         workers=8, analyst_workers=4, slow_update_samples=4, slow_update_gate=False,
-        proposal_guidance="none", candidate_test_evaluation=True, output_dir=str(tmp_path),
+        output_dir=str(tmp_path), **{"proposal_guidance": "none", "candidate_test_evaluation": True, **overrides},
     )
     return runner.execute(config, plot=False)[0]
 
@@ -267,3 +284,56 @@ def test_remeasure_separates_gate_luck_from_transfer(tmp_path, monkeypatch):
     livemath_remeasure.remeasure(run_dir, val_reps=2, test_reps=1)
     assert len(target_requests) == before
     livemath_remeasure.print_report(livemath_remeasure.remeasure(run_dir, val_reps=2, test_reps=1, report_only=True))
+
+
+def test_single_pass_gate_accepts_a_lucky_candidate(tmp_path, monkeypatch):
+    """Upstream's gate: one lucky validation pass is enough to accept."""
+    pytest.importorskip("skillopt")
+    _fake_endpoints(monkeypatch, lucky=True)
+    run_dir = Path(_run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False)["run_dir"])
+    events = [json.loads(line) for line in (run_dir / "metrics" / "events.jsonl").read_text().splitlines()]
+    fast = [event for event in events if event.get("update_type") == "fast"]
+    assert fast[0]["accepted"] and fast[0]["candidate_validation_accuracy"] == 1.0
+    assert fast[0]["gate_recheck"] is None
+
+
+def test_recheck_gate_rejects_the_lucky_candidate(tmp_path, monkeypatch):
+    """gate_recheck_passes: the candidate's later passes and the incumbent's
+    mean decide; every pass is a fresh sample; the run remains resumable."""
+    pytest.importorskip("skillopt")
+    target_requests, _ = _fake_endpoints(monkeypatch, lucky=True)
+    summary = _run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False, gate_recheck_passes=3)
+    run_dir = Path(summary["run_dir"])
+    record = json.loads((run_dir / "native" / "steps" / "step_0001" / "step_record.json").read_text())
+    recheck = record["recheck"]
+    assert recheck["screened_in"] and recheck["candidate_first_hard"] == 1.0
+    assert recheck["candidate_pass_hards"] == [1.0, 0.0, 0.0]  # fresh samples, not the cache
+    assert recheck["new_passes"] == 4  # candidate passes 2-3, incumbent passes 2-3
+    baseline = json.loads((run_dir / "metrics" / "events.jsonl").read_text().splitlines()[0])
+    assert 0 < recheck["incumbent_mean_score"] == pytest.approx(baseline["validation_accuracy"])
+    assert record["action"] == "reject" and recheck["candidate_mean_hard"] < recheck["incumbent_mean_score"]
+    passes = sorted(path.parent.name for path in (run_dir / "native" / "recheck").glob("*/pass_*/results.jsonl"))
+    assert passes == ["pass_2", "pass_2", "pass_3", "pass_3"]
+
+    events = [json.loads(line) for line in (run_dir / "metrics" / "events.jsonl").read_text().splitlines()]
+    fast = [event for event in events if event.get("update_type") == "fast"][0]
+    assert not fast["accepted"] and fast["gate_recheck"]["screened_in"]
+    assert fast["candidate_validation_delta"] == pytest.approx(
+        recheck["candidate_mean_hard"] - recheck["incumbent_mean_score"])
+    assert fast["cumulative_validation_evaluations"] == 17 + 17 + 4 * 17
+    assert summary["far_numerator"] == 0
+
+    # Resuming a finished run measures nothing again.
+    before = len(target_requests)
+    _run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False, gate_recheck_passes=3)
+    assert len(target_requests) == before
+
+
+def test_recheck_config():
+    config = load_config(ROOT / "configs" / "skillopt_livemath_recheck.yaml")
+    plain = load_config(ROOT / "configs" / "skillopt_livemath.yaml")
+    assert config.gate_recheck_passes == 4 and plain.gate_recheck_passes == 0
+    assert config.output_dir == "results_v10_recheck" != plain.output_dir
+    assert config.models == plain.models and config.epochs == plain.epochs
+    with pytest.raises(ValueError, match="slow_update_gate"):
+        SkillOptConfig(models=plain.models, datasets=plain.datasets, slow_update_gate=True, gate_recheck_passes=2)
