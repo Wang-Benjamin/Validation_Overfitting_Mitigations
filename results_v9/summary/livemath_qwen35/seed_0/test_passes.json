@@ -1,0 +1,87 @@
+{
+ "baseline": {
+  "n": 125,
+  "accuracy": 0.088,
+  "no_answer": 63
+ },
+ "candidate_step_0001": {
+  "n": 125,
+  "accuracy": 0.288,
+  "no_answer": 59
+ },
+ "candidate_step_0002": {
+  "n": 125,
+  "accuracy": 0.296,
+  "no_answer": 56
+ },
+ "candidate_step_0003": {
+  "n": 125,
+  "accuracy": 0.528,
+  "no_answer": 21
+ },
+ "candidate_step_0004": {
+  "n": 125,
+  "accuracy": 0.56,
+  "no_answer": 7
+ },
+ "candidate_step_0005": {
+  "n": 125,
+  "accuracy": 0.52,
+  "no_answer": 13
+ },
+ "candidate_step_0006": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 4
+ },
+ "candidate_step_0007": {
+  "n": 125,
+  "accuracy": 0.648,
+  "no_answer": 4
+ },
+ "candidate_step_0008": {
+  "n": 125,
+  "accuracy": 0.648,
+  "no_answer": 6
+ },
+ "candidate_step_0009": {
+  "n": 125,
+  "accuracy": 0.592,
+  "no_answer": 13
+ },
+ "candidate_step_0010": {
+  "n": 125,
+  "accuracy": 0.56,
+  "no_answer": 8
+ },
+ "candidate_step_0011": {
+  "n": 125,
+  "accuracy": 0.608,
+  "no_answer": 7
+ },
+ "candidate_step_0012": {
+  "n": 125,
+  "accuracy": 0.648,
+  "no_answer": 6
+ },
+ "epoch_0001": {
+  "n": 125,
+  "accuracy": 0.296,
+  "no_answer": 63
+ },
+ "epoch_0003": {
+  "n": 125,
+  "accuracy": 0.4,
+  "no_answer": 31
+ },
+ "epoch_0004": {
+  "n": 125,
+  "accuracy": 0.632,
+  "no_answer": 7
+ },
+ "epoch_0006": {
+  "n": 125,
+  "accuracy": 0.608,
+  "no_answer": 8
+ }
+}
