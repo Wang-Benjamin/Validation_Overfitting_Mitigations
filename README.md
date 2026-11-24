@@ -361,12 +361,20 @@ better candidate whose first pass happens to fall below the incumbent is still
 rejected on that one pass. `gate_recheck_margin_items: m` re-checks a candidate
 whose first pass is at most m items below the incumbent as well (ties
 included); [`configs/skillopt_livemath_recheck_near.yaml`](configs/skillopt_livemath_recheck_near.yaml)
-uses m = 1 (`VARIANT=recheck_near`, `results_v11_recheck_near/`):
+uses m = 1 (`VARIANT=recheck_near`, `results_v11_recheck_near/`).
+The passes that select a candidate are biased upward when it is kept (seed 0:
+v4 selected at 82.4, re-measured 71.8), so used as its score they still inflate
+the incumbent, the best skill and the reported score.
+`gate_recheck_fresh_score: true` scores an accepted skill by k fresh passes
+measured after the decision instead; the selection passes only decide.
+[`configs/skillopt_livemath_recheck_fresh.yaml`](configs/skillopt_livemath_recheck_fresh.yaml)
+combines both fixes (k = 4, m = 1; `VARIANT=recheck_fresh`,
+`results_v12_recheck_fresh/`):
 
 ```bash
-VARIANT=recheck bash scripts/server/qwen35_livemath.sh run 0
-VARIANT=recheck bash scripts/server/qwen35_livemath.sh extend 0 8
-VARIANT=recheck bash scripts/server/qwen35_livemath.sh remeasure 0
+VARIANT=recheck_fresh bash scripts/server/qwen35_livemath.sh run 0
+VARIANT=recheck_fresh bash scripts/server/qwen35_livemath.sh extend 0 8
+VARIANT=recheck_fresh bash scripts/server/qwen35_livemath.sh remeasure 0
 ```
 
 **Differences from upstream**, besides those listed above:

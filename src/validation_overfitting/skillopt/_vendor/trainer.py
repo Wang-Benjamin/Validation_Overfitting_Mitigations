@@ -1088,6 +1088,7 @@ class ReflACTTrainer:
                     "step_buffer": list(step_buffer),
                     "selection_cache": dict(sel_cache),
                     "selection_passes": {key: dict(value) for key, value in sel_passes.items()},
+                    "score_passes": {key: dict(value) for key, value in score_passes.items()},
                     "scheduler_state": scheduler.state_dict(),
                     "current_skill_path": os.path.join(
                         out_root, "skills", f"skill_v{last_completed_step:04d}.md",
@@ -1109,8 +1110,14 @@ class ReflACTTrainer:
             key: dict(value) for key, value in (runtime_state or {}).get("selection_passes", {}).items()
         }
 
-        def _pass_mean(skill_text: str, digest: str) -> tuple[float, float, float]:
-            values = list(sel_passes[digest].values())
+        # Local: fresh passes measured after a skill was accepted, used as its
+        # score instead of the passes that selected it (gate_recheck_fresh_score).
+        score_passes: dict[str, dict[str, list[float]]] = {
+            key: dict(value) for key, value in (runtime_state or {}).get("score_passes", {}).items()
+        }
+
+        def _pass_mean(skill_text: str, digest: str, pool=None) -> tuple[float, float, float]:
+            values = list((sel_passes if pool is None else pool)[digest].values())
             hard = sum(value[0] for value in values) / len(values)
             soft = sum(value[1] for value in values) / len(values)
             return hard, soft, select_gate_score(
@@ -1127,6 +1134,36 @@ class ReflACTTrainer:
                     split="valid_seen", env_num=cfg["sel_env_num"], seed=seed,
                 )[1]))
             return selection_size[0]
+
+        def _scored(digest: str) -> bool:
+            return recheck_fresh_score and len(score_passes.get(digest, {})) >= recheck_passes
+
+        def _score(skill_text: str, digest: str) -> tuple[float, float, float]:
+            """A skill's score: its fresh post-acceptance passes when it has
+            them, otherwise its (unselected or re-check) passes."""
+            return _pass_mean(skill_text, digest, score_passes if _scored(digest) else None)
+
+        def _ensure_incumbent(skill_text: str, digest: str) -> int:
+            return 0 if _scored(digest) else _top_up(skill_text, digest)
+
+        def _rescore(skill_text: str, digest: str) -> int:
+            """k fresh passes for an accepted skill, independent of its selection."""
+            have = score_passes.setdefault(digest, {})
+            added = 0
+            for index in range(1, recheck_passes + 1):
+                if str(index) in have:
+                    continue
+                notify("stage", name=f"rescore/{digest[:16]}/pass{index}")
+                score_env, _ = _build_eval_env(
+                    split="valid_seen", env_num=cfg["sel_env_num"], seed=seed,
+                )
+                score_results = adapter.rollout(
+                    score_env, skill_text,
+                    os.path.join(out_root, "rescore", digest[:16], f"pass_{index}"),
+                )
+                have[str(index)] = list(compute_score(score_results))
+                added += 1
+            return added
 
         def _top_up(skill_text: str, digest: str) -> int:
             """Measure passes 1..k missing for this skill; returns new passes."""
@@ -1206,6 +1243,12 @@ class ReflACTTrainer:
         recheck_margin_items = int(cfg.get("gate_recheck_margin_items", 0) or 0)
         if recheck_margin_items < 0 or (recheck_margin_items and not recheck_passes):
             raise ValueError("gate_recheck_margin_items must be >= 0 and needs gate_recheck_passes")
+        # Local: separate selection from scoring. An accepted skill is scored
+        # by k fresh validation passes, not by the passes that selected it,
+        # so the incumbent's and best's scores carry no winner's-curse bias.
+        recheck_fresh_score = bool(cfg.get("gate_recheck_fresh_score", False))
+        if recheck_fresh_score and not recheck_passes:
+            raise ValueError("gate_recheck_fresh_score needs gate_recheck_passes")
         if recheck_passes and (slow_gate_with_selection or not use_gate):
             raise ValueError("gate_recheck_passes needs the strict gate and ungated slow updates")
         print(
@@ -1711,14 +1754,14 @@ class ReflACTTrainer:
                         current_hash = skill_hash(current_skill)
                         best_hash = skill_hash(best_skill)
                         new_passes = _top_up(candidate_skill, cand_hash)
-                        new_passes += _top_up(current_skill, current_hash)
+                        new_passes += _ensure_incumbent(current_skill, current_hash)
                         if best_hash != current_hash:
-                            new_passes += _top_up(best_skill, best_hash)
+                            new_passes += _ensure_incumbent(best_skill, best_hash)
                         notify("stage", name=f"epoch_{epoch:04d}/step_{global_step:04d}")
                         cand_hard, cand_soft, _ = _pass_mean(candidate_skill, cand_hash)
                         sel_cache[cand_hash] = (cand_hard, cand_soft)
-                        current_score = _pass_mean(current_skill, current_hash)[2]
-                        best_score = _pass_mean(best_skill, best_hash)[2]
+                        current_score = _score(current_skill, current_hash)[2]
+                        best_score = _score(best_skill, best_hash)[2]
                         recheck_rec.update(
                             new_passes=new_passes, candidate_mean_hard=cand_hard,
                             candidate_pass_hards=[value[0] for value in sel_passes[cand_hash].values()],
@@ -1788,6 +1831,25 @@ class ReflACTTrainer:
                 best_skill = gate.best_skill
                 best_score = gate.best_score
                 best_step = gate.best_step
+                if recheck_fresh_score and gate.action in {"accept", "accept_new_best"}:
+                    # Selection used the candidate's re-check passes; its score
+                    # comes from k fresh passes that played no part in it.
+                    rescored = _rescore(candidate_skill, cand_hash)
+                    notify("stage", name=f"epoch_{epoch:04d}/step_{global_step:04d}")
+                    fresh_hard, _, fresh_score = _score(candidate_skill, cand_hash)
+                    current_score = fresh_score
+                    if gate.action == "accept_new_best":
+                        best_score = fresh_score
+                    if "recheck" in step_rec:
+                        step_rec["recheck"]["new_passes"] = step_rec["recheck"].get("new_passes", 0) + rescored
+                        step_rec["recheck"].update(
+                            fresh_score=fresh_score,
+                            fresh_pass_hards=[value[0] for value in score_passes[cand_hash].values()],
+                        )
+                    print(
+                        f"    [6/6 RESCORE] {recheck_passes} fresh passes: selected at "
+                        f"{cand_hard:.4f}, scored {fresh_hard:.4f}"
+                    )
                 if gate.action in {"accept", "accept_new_best", "force_accept"}:
                     current_origin = f"step_{global_step:04d}"
                 if gate.action == "accept_new_best" or (

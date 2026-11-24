@@ -32,7 +32,9 @@ imported from that exact installed upstream revision.
   the runtime state (`selection_passes`); an unmeasured slow-update skill is
   measured from pass 1. `gate_recheck_margin_items: m` also re-checks a
   candidate whose first pass is at most m validation items below the
-  incumbent (ties included).
+  incumbent (ties included). `gate_recheck_fresh_score: true` scores an
+  accepted skill by k fresh passes (`score_passes`, `native/rescore/`) instead
+  of the passes that selected it; the incumbent and best then use those scores.
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

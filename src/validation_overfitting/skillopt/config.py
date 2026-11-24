@@ -149,6 +149,10 @@ class SkillOptConfig:
     # validation items below the incumbent (ties included): guards against
     # rejecting a better candidate on one unlucky pass. 0 = upstream screen.
     gate_recheck_margin_items: int = 0
+    # Score an accepted skill by gate_recheck_passes fresh validation passes
+    # instead of the passes that selected it (removes the winner's-curse bias
+    # from the incumbent's and best's scores and from the reported score).
+    gate_recheck_fresh_score: bool = False
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -194,7 +198,8 @@ class SkillOptConfig:
             raise ValueError(f"train_sampling must be one of {TRAIN_SAMPLING_MODES}")
         if self.proposal_guidance not in PROPOSAL_GUIDANCE_MODES:
             raise ValueError(f"proposal_guidance must be one of {PROPOSAL_GUIDANCE_MODES}")
-        for name in ("use_slow_update", "use_meta_skill", "slow_update_gate", "candidate_test_evaluation"):
+        for name in ("use_slow_update", "use_meta_skill", "slow_update_gate", "candidate_test_evaluation",
+                     "gate_recheck_fresh_score"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
         _integer("livemath_exec_timeout", self.livemath_exec_timeout, minimum=1)
@@ -202,6 +207,8 @@ class SkillOptConfig:
         _integer("gate_recheck_margin_items", self.gate_recheck_margin_items, minimum=0)
         if self.gate_recheck_margin_items and not self.gate_recheck_passes:
             raise ValueError("gate_recheck_margin_items requires gate_recheck_passes")
+        if self.gate_recheck_fresh_score and not self.gate_recheck_passes:
+            raise ValueError("gate_recheck_fresh_score requires gate_recheck_passes")
         if self.gate_recheck_passes and self.slow_update_gate:
             raise ValueError("gate_recheck_passes requires slow_update_gate: false")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):

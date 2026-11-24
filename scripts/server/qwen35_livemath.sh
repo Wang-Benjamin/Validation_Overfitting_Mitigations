@@ -13,7 +13,9 @@
 # (or OPTIMIZER_API_KEY_FILE) inside the run window, never from the command line.
 # VARIANT=recheck selects the re-check gate (configs/skillopt_livemath_recheck.yaml,
 # results_v10_recheck/); VARIANT=recheck_near adds the near-miss re-check
-# (configs/skillopt_livemath_recheck_near.yaml, results_v11_recheck_near/).
+# (configs/skillopt_livemath_recheck_near.yaml, results_v11_recheck_near/);
+# VARIANT=recheck_fresh also scores accepted skills by fresh passes
+# (configs/skillopt_livemath_recheck_fresh.yaml, results_v12_recheck_fresh/).
 # Windows and logs get a _<VARIANT> suffix.
 set -euo pipefail
 VARIANT="${VARIANT:-}"
@@ -21,7 +23,8 @@ case "$VARIANT" in
   "") CONFIG=configs/skillopt_livemath.yaml ;;
   recheck) CONFIG=configs/skillopt_livemath_recheck.yaml ;;
   recheck_near) CONFIG=configs/skillopt_livemath_recheck_near.yaml ;;
-  *) echo "VARIANT must be empty, recheck or recheck_near" >&2; exit 2 ;;
+  recheck_fresh) CONFIG=configs/skillopt_livemath_recheck_fresh.yaml ;;
+  *) echo "VARIANT must be empty, recheck, recheck_near or recheck_fresh" >&2; exit 2 ;;
 esac
 MODEL_NAME=qwen35
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"

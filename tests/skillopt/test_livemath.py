@@ -118,7 +118,7 @@ def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
     assert calls[-1] == ["a", "b"]
 
 
-def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False):
+def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False, streak=0):
     """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5.
 
     lucky=True: a CHECK skill is right only the first time it sees a prompt
@@ -126,7 +126,9 @@ def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False):
     question numbers (a stable ~50%).
     unlucky=True: a CHECK skill's first pass is the initial skill's answers
     minus one validation item (one item below the incumbent), and every
-    later pass is right (a better candidate with one unlucky pass)."""
+    later pass is right (a better candidate with one unlucky pass).
+    streak=n: a CHECK skill is right on its first n passes of a prompt and
+    wrong afterwards (lucky selection passes, poor fresh passes)."""
     from skillopt.model import openai_compatible_backend as transport
     from validation_overfitting.skillopt import runner
 
@@ -154,6 +156,7 @@ def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False):
             "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
 
     seen: set = set()
+    counts: dict = {}
     lock = threading.Lock()
 
     def target_create(**request):
@@ -165,7 +168,15 @@ def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False):
         wrong = next(line[0] for line in user.splitlines() if line[1:].startswith(". wrong"))
         correct = "CHECK:" in system
         number = re.search(r"QUESTION (\d+:\d+):", user).group(1)
-        if unlucky:
+        if streak:
+            if correct:
+                with lock:
+                    count = counts.get((system, user), 0)
+                    counts[(system, user)] = count + 1
+                correct = count < streak
+            else:
+                correct = int(number.split(":")[1]) % 2 == 0
+        elif unlucky:
             even = int(number.split(":")[1]) % 2 == 0
             if correct:
                 with lock:
@@ -384,3 +395,40 @@ def test_near_miss_config():
     assert near.output_dir == "results_v11_recheck_near" and near.models == recheck.models
     with pytest.raises(ValueError, match="requires gate_recheck_passes"):
         SkillOptConfig(models=near.models, datasets=near.datasets, gate_recheck_margin_items=1)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_fresh_score_separates_selection_from_scoring(tmp_path, monkeypatch, fresh):
+    """A candidate whose re-check passes are all lucky is accepted either way;
+    with gate_recheck_fresh_score its score (incumbent, best, reported) comes
+    from fresh passes measured after the decision."""
+    pytest.importorskip("skillopt")
+    _fake_endpoints(monkeypatch, streak=3)
+    summary = _run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False,
+                           gate_recheck_passes=3, gate_recheck_fresh_score=fresh)
+    run_dir = Path(summary["run_dir"])
+    record = json.loads((run_dir / "native" / "steps" / "step_0001" / "step_record.json").read_text())
+    recheck = record["recheck"]
+    assert record["action"] == "accept_new_best" and recheck["candidate_pass_hards"] == [1.0, 1.0, 1.0]
+    events = [json.loads(line) for line in (run_dir / "metrics" / "events.jsonl").read_text().splitlines()]
+    fast = [event for event in events if event.get("update_type") == "fast"][0]
+    assert fast["candidate_validation_accuracy"] == 1.0
+    rescored = sorted(path.parent.name for path in (run_dir / "native" / "rescore").glob("*/pass_*/results.jsonl"))
+    if fresh:
+        assert recheck["fresh_pass_hards"] == [0.0, 0.0, 0.0] and recheck["fresh_score"] == 0.0
+        assert record["current_score"] == record["best_score"] == 0.0
+        assert fast["validation_accuracy"] == 0.0  # reported: the fresh score
+        assert rescored == ["pass_1", "pass_2", "pass_3"]
+        assert recheck["new_passes"] == 2 + 2 + 3
+    else:
+        assert "fresh_score" not in recheck and record["best_score"] == 1.0
+        assert fast["validation_accuracy"] == 1.0 and rescored == []
+
+
+def test_fresh_config():
+    fresh = load_config(ROOT / "configs" / "skillopt_livemath_recheck_fresh.yaml")
+    assert (fresh.gate_recheck_passes, fresh.gate_recheck_margin_items, fresh.gate_recheck_fresh_score) == (4, 1, True)
+    assert fresh.output_dir == "results_v12_recheck_fresh"
+    assert not load_config(ROOT / "configs" / "skillopt_livemath_recheck_near.yaml").gate_recheck_fresh_score
+    with pytest.raises(ValueError, match="fresh_score requires gate_recheck_passes"):
+        SkillOptConfig(models=fresh.models, datasets=fresh.datasets, gate_recheck_fresh_score=True)
