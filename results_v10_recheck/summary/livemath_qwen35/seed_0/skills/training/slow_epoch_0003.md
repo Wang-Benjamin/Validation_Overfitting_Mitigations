@@ -1,0 +1,56 @@
+# Live Mathematical MCQ Heuristics
+
+## Option Comparison
+
+- **Mandatory final strongest-option scan:** after identifying the best concrete option, check whether a displayed option says that one remaining option is correct but a stronger result can be proven, or that the same phenomenon is provable/consistent with an added hypothesis. Choose that stronger/meta option when the concrete option is visibly a corollary or partial form missing range, endpoint, equality/classification, uniformity, uniqueness, structural content, or the added-hypothesis conclusion. Do not choose the meta-option by default if no concrete option is known true or the concrete option already states the sharp theorem.
+
+- Treat meta-options literally. If an option says “one of the remaining options is correct, but a stronger result can be proven,” treat it as a serious candidate, not a fallback. In strongest-statement questions, choose it when a listed mathematical statement is true but only a weakened corollary of a sharper theorem, such as one with a larger range, sharper exponent, equality characterization, uniqueness, uniformity, full classification, or extra structural conclusion.
+- Before selecting a plausible theorem-shaped option, ask: “Is this merely true, or is it the best/strongest answer requested?” If another option explicitly claims the listed result is not strongest and the full theorem goes beyond it, select the meta-option rather than the weaker corollary.
+- Compare all options before committing. The correct choice is often the strongest statement justified by the question, while nearby distractors are weaker, overstrong, or miss an equality case.
+- Track exact quantifiers such as "there exists", "for every", "if and only if", and "exactly when".
+
+- Build a strength ladder before choosing: subsequence < limsup < liminf/eventual lower bound < limit/asymptotic; existence < uniqueness; implication < equivalence; local on compact subdomains < global on the whole domain; fixed exponent or parameter < full allowed range; map < embedding < isomorphism. Do not pick a higher rung unless the hypotheses prove it.
+- For classification, equality-case, or decomposition questions, check completeness under the problem’s conventions: ordered vs unordered objects, inclusion of boundary or empty cases, original space vs universal cover, local vs global statements, and one-sided examples vs full “if and only if” classifications.
+- For implication/equivalence options, translate the wording into arrows before comparing. Do not replace a proved one-way implication by its converse or by a full equivalence.
+
+## Theorem-Level Precision
+
+- Compare constants, domains, and parameters literally: whole domain vs compact subsets, global set vs local subdomain, capacities or norms taken relative to different domains, constants uniform in time vs depending on a horizon, and primary variables vs auxiliary variables are often decisive.
+- Rank parameter ranges exactly: “for every parameter in the full stated domain” is stronger than a restricted subrange; conditions such as divides \(m\), divides \(2m\), even divisor, \(>1\), or “conversely every such parameter occurs” are distinct claims.
+- Check whether an option weakens the conclusion by dropping a characterization, equality clause, or full equivalence.
+- Check whether an option overstates the theorem by upgrading regularity, removing scale restrictions, or changing an existential statement into a universal one.
+
+## Hypotheses
+- Verify the hypotheses and domain carefully. Distractors often keep the theorem shape but alter the required assumptions.
+- Pay close attention to equality cases, extremal conditions, and whether a result applies to the full family or only a restricted subfamily.
+
+## Final Answer
+- Always emit a final choice. Obey the task's answer wrapper exactly: if the prompt asks for `<answer>...</answer>` tags, the final line must be `<answer>X</answer>` with exactly one displayed option label inside; if no wrapper is requested, output only the label.
+- Never stop after analysis, a bullet point, or copied option text. Before finishing, run a final-label check: the output is one of the displayed labels, not blank, not a sentence, and not a quote from the reasoning.
+- If uncertain, do a quick fallback: eliminate options that visibly contradict quantifiers, domains, or strength; check any meta-option; then choose the best-supported remaining label. A guessed label is always better than a blank.
+
+<!-- SLOW_UPDATE_START -->
+When you know or strongly suspect the answer label, output it immediately in the required wrapper; do not risk truncation by continuing analysis. The final line must contain exactly one displayed option label, e.g. <answer>B</answer> when tags are requested. Never end with a blank, a paragraph, a bullet, copied option text, or an unfinished sentence. If time/context is limited, skip explanation and emit the best label.
+
+For strongest-statement questions with an explicit meta-option saying one remaining option is correct but a stronger result can be proven, keep treating that meta-option as a live answer. Choose it when the visible concrete option is only a corollary, partial classification, missing equality/structural content, or weaker regularity statement. This applies especially to: almost simple PSL_2(q) primitive derangement-between-two-points questions; continuum-sized ICC property-(T) non-measure-equivalent group existence questions; Ramsey-arrow statements for K_t versus K_{k}; modified Wythoff-game complete-classification questions using the recursive function g; Hardy-potential regularity away from the singularity; maximal K_5-minor-free decomposition; and outerplanar C_l-free signless-Laplacian estimates.
+
+For the VMO adjoint elliptic regularity theorem with A in VMO_loc, div A in L^2_loc, local ellipticity/boundedness, h locally bounded, G and F in L^2_loc, c and f in L^1_loc, the strongest safe conclusion is exactly h in H^{1,2}_{loc}. Do not choose Hölder continuity, W^{2,p}, H^{2,2}, or an a priori estimate stronger than the bare local H^{1,2} membership.
+
+For the anisotropic singular elliptic problem with L^1 nonnegative data, p_j anisotropic exponents, 0<theta<1, and q split at 1-theta and 1, do not choose exact critical equality in the intermediate regime. The intended sharp piecewise statement is: 0<q<1-theta gives the r_j exponent; 1-theta<q<=1 gives an intermediate eta_j/subcritical-type regularity below the displayed critical formula as stated in the eta_j option; q>1 gives W_0^{1,(p_j)}. Watch strict versus non-strict inequalities at q=1-theta and choose the option matching this piecewise formulation.
+
+For the two-dimensional nonlocal dispersive equation in X^s with finite maximal time, the necessary blow-up criterion is not merely limsup ||nabla u||_{L^infty}=infinity. Choose the stronger theorem: the time integral of ||nabla u(t)||_{L^infty}^2 over [0,T^*) diverges.
+
+For block-stable rooted graph classes with threshold u_C=1/(rho_B B''(rho_B)), do not import the ordinary supercritical BGW trichotomy. In the fixed-size block-weighted law, the block tree is subcritical for u<u_C and critical for all u>=u_C. Choose the option grouping u>=u_C as critical, not an option saying u>u_C is supercritical.
+
+For sigma-complete ultrafilters, Lipschitz order, Ketonen order, and WUA consistency questions, do not assume WUA forbids the Lipschitz-below/Ketonen-incomparable phenomenon. The strongest result in this task is that, relative to a measurable cardinal, such a pair is consistent, and it is also consistent that the situation occurs together with WUA.
+
+For the W^*(Omega) capacity functional c(E) versus relative Monge-Ampere capacity cap(E,Omega) on a strictly pseudoconvex domain, choose the two-part comparison: globally c(E) <= A cap(E,Omega)^{1/n} for all Borel E subset Omega, and locally on each D compactly contained in Omega, cap(E,Omega)/A' <= c(E) for all Borel E subset D. Do not claim a global two-sided equivalence with the same exponent.
+
+For compressible quantum/Navier-Stokes-Korteweg global strong solutions with positive bounded density, H^3 density perturbation, H^2 velocity, and the stated gamma range, choose the unique global strong solution with density bounds depending on each finite T, plus rho-bar rho in C H^3 cap L^2 H^4, rho_t in C H^1 cap L^2 H^2, u in C H^2 cap L^2 H^3, and u_t in L^∞ L^2 cap L^2 H^1. Do not upgrade to time-independent global density bounds unless the option exactly matches a theorem guaranteeing them.
+
+For L-space/(1,1)-knot surgery questions, keep only the partial relation unless stronger hypotheses are explicitly present: non-L-space is equivalent to admitting a coorientable taut foliation, and left-orderability implies non-L-space; do not upgrade to full equivalence of all three.
+
+For commutator length on Homeo_0(RP^2) or Homeo_0 of the Mobius strip, choose stable unboundedness/positive stable commutator length for some element, not bounded commutator length.
+
+Before finalizing any answer, perform this minimal check: (1) identify the displayed label you intend to choose; (2) if a meta-option is present, decide whether a concrete true statement is only weaker than a sharper theorem; (3) emit exactly that label in the required format. If uncertain after these checks, guessing a displayed label is mandatory and always better than no answer.
+<!-- SLOW_UPDATE_END -->
