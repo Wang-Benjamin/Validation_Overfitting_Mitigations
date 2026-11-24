@@ -145,6 +145,10 @@ class SkillOptConfig:
     # k times, the incumbent (and best) skill topped up to k measurements, and
     # the gate compares the means. Extra cost: target validation calls only.
     gate_recheck_passes: int = 0
+    # Also re-check candidates whose first pass is at most this many
+    # validation items below the incumbent (ties included): guards against
+    # rejecting a better candidate on one unlucky pass. 0 = upstream screen.
+    gate_recheck_margin_items: int = 0
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -195,6 +199,9 @@ class SkillOptConfig:
                 raise ValueError(f"{name} must be a boolean")
         _integer("livemath_exec_timeout", self.livemath_exec_timeout, minimum=1)
         _integer("gate_recheck_passes", self.gate_recheck_passes, minimum=0)
+        _integer("gate_recheck_margin_items", self.gate_recheck_margin_items, minimum=0)
+        if self.gate_recheck_margin_items and not self.gate_recheck_passes:
+            raise ValueError("gate_recheck_margin_items requires gate_recheck_passes")
         if self.gate_recheck_passes and self.slow_update_gate:
             raise ValueError("gate_recheck_passes requires slow_update_gate: false")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):

@@ -1119,6 +1119,15 @@ class ReflACTTrainer:
                 semantic_density_weight=semantic_density_weight, leading_words=leading_words,
             )
 
+        selection_size: list[int] = []
+
+        def _selection_size() -> int:
+            if not selection_size:
+                selection_size.append(int(_build_eval_env(
+                    split="valid_seen", env_num=cfg["sel_env_num"], seed=seed,
+                )[1]))
+            return selection_size[0]
+
         def _top_up(skill_text: str, digest: str) -> int:
             """Measure passes 1..k missing for this skill; returns new passes."""
             have = sel_passes.setdefault(digest, {})
@@ -1190,6 +1199,13 @@ class ReflACTTrainer:
         recheck_passes = int(cfg.get("gate_recheck_passes", 0) or 0)
         if recheck_passes < 0:
             raise ValueError("gate_recheck_passes must be >= 0")
+        # Local: also re-check a candidate whose first pass is at most this
+        # many validation items below the incumbent (ties included), so one
+        # unlucky pass cannot reject a better candidate. 0 = only candidates
+        # whose first pass beats the incumbent.
+        recheck_margin_items = int(cfg.get("gate_recheck_margin_items", 0) or 0)
+        if recheck_margin_items < 0 or (recheck_margin_items and not recheck_passes):
+            raise ValueError("gate_recheck_margin_items must be >= 0 and needs gate_recheck_passes")
         if recheck_passes and (slow_gate_with_selection or not use_gate):
             raise ValueError("gate_recheck_passes needs the strict gate and ungated slow updates")
         print(
@@ -1680,8 +1696,14 @@ class ReflACTTrainer:
                         semantic_density_weight=semantic_density_weight,
                         leading_words=leading_words,
                     )
+                    margin = (recheck_margin_items / max(1, _selection_size())
+                              if recheck_margin_items else 0.0)
+                    first_beats = first_score > current_score
                     recheck_rec = {
-                        "passes": recheck_passes, "screened_in": first_score > current_score,
+                        "passes": recheck_passes, "first_pass_beats": first_beats,
+                        "margin_items": recheck_margin_items,
+                        "screened_in": first_beats or (
+                            bool(recheck_margin_items) and first_score >= current_score - margin - 1e-9),
                         "candidate_first_hard": cand_hard,
                         "incumbent_score_before": current_score, "best_score_before": best_score,
                     }

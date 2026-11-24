@@ -10,7 +10,8 @@ cd "$REPO"
 case "${VARIANT:-}" in
   "") ROOT=results_v9 ;;
   recheck) ROOT=results_v10_recheck ;;
-  *) echo "VARIANT must be empty or recheck" >&2; exit 2 ;;
+  recheck_near) ROOT=results_v11_recheck_near ;;
+  *) echo "VARIANT must be empty, recheck or recheck_near" >&2; exit 2 ;;
 esac
 BASE=$ROOT/livemath/skillopt/qwen35/val_10000
 DEST=$ROOT/summary/livemath_qwen35

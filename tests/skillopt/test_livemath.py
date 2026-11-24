@@ -16,6 +16,9 @@ from validation_overfitting.skillopt import backend as backend_module
 from validation_overfitting.skillopt.config import SkillOptConfig, SkillOptModelConfig, load_config
 
 ROOT = Path(__file__).resolve().parents[2]
+# The first validation item with an even question number.
+UNLUCKY_ITEM = next(entry["id"] for entry in livemath_data.split_manifest()["splits"]["val"]
+                    if int(entry["id"].split(":")[1]) % 2 == 0)
 SPLIT_SHA256 = "95a7239a158bafbc17c0c9a7e99684b193eac323ae571043269167bba8c6000d"
 
 
@@ -115,12 +118,15 @@ def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
     assert calls[-1] == ["a", "b"]
 
 
-def _fake_endpoints(monkeypatch, *, lucky=False):
+def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False):
     """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5.
 
     lucky=True: a CHECK skill is right only the first time it sees a prompt
     (one lucky validation pass), and the initial skill is right on even
-    question numbers (a stable ~50%)."""
+    question numbers (a stable ~50%).
+    unlucky=True: a CHECK skill's first pass is the initial skill's answers
+    minus one validation item (one item below the incumbent), and every
+    later pass is right (a better candidate with one unlucky pass)."""
     from skillopt.model import openai_compatible_backend as transport
     from validation_overfitting.skillopt import runner
 
@@ -158,7 +164,17 @@ def _fake_endpoints(monkeypatch, *, lucky=False):
         right = next(line[0] for line in user.splitlines() if line[1:].startswith(". right"))
         wrong = next(line[0] for line in user.splitlines() if line[1:].startswith(". wrong"))
         correct = "CHECK:" in system
-        if lucky:
+        number = re.search(r"QUESTION (\d+:\d+):", user).group(1)
+        if unlucky:
+            even = int(number.split(":")[1]) % 2 == 0
+            if correct:
+                with lock:
+                    first = (system, user) not in seen
+                    seen.add((system, user))
+                correct = (even and number != UNLUCKY_ITEM) if first else True
+            else:
+                correct = even
+        elif lucky:
             if correct:
                 with lock:
                     correct = (system, user) not in seen
@@ -337,3 +353,34 @@ def test_recheck_config():
     assert config.models == plain.models and config.epochs == plain.epochs
     with pytest.raises(ValueError, match="slow_update_gate"):
         SkillOptConfig(models=plain.models, datasets=plain.datasets, slow_update_gate=True, gate_recheck_passes=2)
+
+
+@pytest.mark.parametrize("margin, accepted", [(0, False), (1, True)])
+def test_near_miss_recheck_recovers_an_unlucky_better_candidate(tmp_path, monkeypatch, margin, accepted):
+    """A better candidate one item below the incumbent on its first pass is
+    rejected outright by the plain re-check gate and accepted on the mean of
+    its passes with gate_recheck_margin_items: 1."""
+    pytest.importorskip("skillopt")
+    _fake_endpoints(monkeypatch, unlucky=True)
+    run_dir = Path(_run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False,
+                                gate_recheck_passes=3, gate_recheck_margin_items=margin)["run_dir"])
+    record = json.loads((run_dir / "native" / "steps" / "step_0001" / "step_record.json").read_text())
+    recheck = record["recheck"]
+    incumbent = recheck["incumbent_score_before"]
+    assert not recheck["first_pass_beats"]
+    assert recheck["candidate_first_hard"] == pytest.approx(incumbent - 1 / 17)
+    assert recheck["screened_in"] is accepted
+    assert (record["action"] == "accept_new_best") is accepted
+    if accepted:
+        assert recheck["candidate_pass_hards"][1:] == [1.0, 1.0]
+        assert recheck["candidate_mean_hard"] > recheck["incumbent_mean_score"]
+
+
+def test_near_miss_config():
+    near = load_config(ROOT / "configs" / "skillopt_livemath_recheck_near.yaml")
+    recheck = load_config(ROOT / "configs" / "skillopt_livemath_recheck.yaml")
+    assert (near.gate_recheck_passes, near.gate_recheck_margin_items) == (4, 1)
+    assert recheck.gate_recheck_margin_items == 0
+    assert near.output_dir == "results_v11_recheck_near" and near.models == recheck.models
+    with pytest.raises(ValueError, match="requires gate_recheck_passes"):
+        SkillOptConfig(models=near.models, datasets=near.datasets, gate_recheck_margin_items=1)

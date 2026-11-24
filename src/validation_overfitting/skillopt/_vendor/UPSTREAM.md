@@ -30,7 +30,9 @@ imported from that exact installed upstream revision.
   passes with fresh target samples, the current and best skills are topped up
   to k passes, and the strict gate compares the means. Measurements persist in
   the runtime state (`selection_passes`); an unmeasured slow-update skill is
-  measured from pass 1.
+  measured from pass 1. `gate_recheck_margin_items: m` also re-checks a
+  candidate whose first pass is at most m validation items below the
+  incumbent (ties included).
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

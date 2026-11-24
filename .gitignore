@@ -47,6 +47,8 @@ results_v9/*
 !results_v9/summary/
 results_v10_recheck/*
 !results_v10_recheck/summary/
+results_v11_recheck_near/*
+!results_v11_recheck_near/summary/
 backups/
 runs_skillopt_smoke/
 runs_skillopt_smoke_v7/

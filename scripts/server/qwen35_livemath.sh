@@ -12,13 +12,16 @@
 # The gpt-5.5 key is read from ~/.config/validation_overfitting/optimizer_api_key
 # (or OPTIMIZER_API_KEY_FILE) inside the run window, never from the command line.
 # VARIANT=recheck selects the re-check gate (configs/skillopt_livemath_recheck.yaml,
-# results_v10_recheck/); windows and logs get a _recheck suffix.
+# results_v10_recheck/); VARIANT=recheck_near adds the near-miss re-check
+# (configs/skillopt_livemath_recheck_near.yaml, results_v11_recheck_near/).
+# Windows and logs get a _<VARIANT> suffix.
 set -euo pipefail
 VARIANT="${VARIANT:-}"
 case "$VARIANT" in
   "") CONFIG=configs/skillopt_livemath.yaml ;;
   recheck) CONFIG=configs/skillopt_livemath_recheck.yaml ;;
-  *) echo "VARIANT must be empty or recheck" >&2; exit 2 ;;
+  recheck_near) CONFIG=configs/skillopt_livemath_recheck_near.yaml ;;
+  *) echo "VARIANT must be empty, recheck or recheck_near" >&2; exit 2 ;;
 esac
 MODEL_NAME=qwen35
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"

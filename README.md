@@ -356,7 +356,12 @@ records the decision in `step_record.json` → `recheck` and in
 `metrics/events.jsonl` → `gate_recheck`.
 [`configs/skillopt_livemath_recheck.yaml`](configs/skillopt_livemath_recheck.yaml)
 is the LiveMathematicianBench configuration with k = 4, writing to
-`results_v10_recheck/`:
+`results_v10_recheck/`. The re-check guards only against false acceptance: a
+better candidate whose first pass happens to fall below the incumbent is still
+rejected on that one pass. `gate_recheck_margin_items: m` re-checks a candidate
+whose first pass is at most m items below the incumbent as well (ties
+included); [`configs/skillopt_livemath_recheck_near.yaml`](configs/skillopt_livemath_recheck_near.yaml)
+uses m = 1 (`VARIANT=recheck_near`, `results_v11_recheck_near/`):
 
 ```bash
 VARIANT=recheck bash scripts/server/qwen35_livemath.sh run 0
