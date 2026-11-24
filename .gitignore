@@ -45,6 +45,8 @@ results_v8/
 # (scripts/server/export_livemath_results.sh).
 results_v9/*
 !results_v9/summary/
+results_v10_recheck/*
+!results_v10_recheck/summary/
 backups/
 runs_skillopt_smoke/
 runs_skillopt_smoke_v7/

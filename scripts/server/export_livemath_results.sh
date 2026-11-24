@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Copy the small, reportable files of LiveMathematicianBench runs into
-# results_v9/summary/, which git tracks (the rest of results_v9/ is ignored:
+# <results root>/summary/, which git tracks (the rest of the root is ignored:
 # cached calls, rollouts and predictions are large and reproducible).
 # Usage: bash scripts/server/export_livemath_results.sh [seed ...]   (default: every run)
+#        VARIANT=recheck bash scripts/server/export_livemath_results.sh 0   # results_v10_recheck/
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO"
-BASE=results_v9/livemath/skillopt/qwen35/val_10000
-DEST=results_v9/summary/livemath_qwen35
+case "${VARIANT:-}" in
+  "") ROOT=results_v9 ;;
+  recheck) ROOT=results_v10_recheck ;;
+  *) echo "VARIANT must be empty or recheck" >&2; exit 2 ;;
+esac
+BASE=$ROOT/livemath/skillopt/qwen35/val_10000
+DEST=$ROOT/summary/livemath_qwen35
 seeds=("$@")
 if [ "${#seeds[@]}" -eq 0 ]; then
   for dir in "$BASE"/seed_*; do [ -d "$dir" ] && seeds+=("${dir##*seed_}"); done
