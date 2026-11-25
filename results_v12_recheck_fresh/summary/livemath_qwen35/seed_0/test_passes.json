@@ -1,0 +1,102 @@
+{
+ "baseline": {
+  "n": 125,
+  "accuracy": 0.088,
+  "no_answer": 69
+ },
+ "candidate_step_0001": {
+  "n": 125,
+  "accuracy": 0.224,
+  "no_answer": 63
+ },
+ "candidate_step_0002": {
+  "n": 125,
+  "accuracy": 0.248,
+  "no_answer": 60
+ },
+ "candidate_step_0003": {
+  "n": 125,
+  "accuracy": 0.448,
+  "no_answer": 26
+ },
+ "candidate_step_0004": {
+  "n": 125,
+  "accuracy": 0.592,
+  "no_answer": 12
+ },
+ "candidate_step_0005": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 13
+ },
+ "candidate_step_0006": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 14
+ },
+ "candidate_step_0007": {
+  "n": 125,
+  "accuracy": 0.576,
+  "no_answer": 10
+ },
+ "candidate_step_0008": {
+  "n": 125,
+  "accuracy": 0.576,
+  "no_answer": 9
+ },
+ "candidate_step_0009": {
+  "n": 125,
+  "accuracy": 0.648,
+  "no_answer": 8
+ },
+ "candidate_step_0010": {
+  "n": 125,
+  "accuracy": 0.568,
+  "no_answer": 9
+ },
+ "candidate_step_0011": {
+  "n": 125,
+  "accuracy": 0.664,
+  "no_answer": 5
+ },
+ "candidate_step_0012": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 8
+ },
+ "epoch_0001": {
+  "n": 125,
+  "accuracy": 0.256,
+  "no_answer": 55
+ },
+ "epoch_0002": {
+  "n": 125,
+  "accuracy": 0.288,
+  "no_answer": 52
+ },
+ "epoch_0003": {
+  "n": 125,
+  "accuracy": 0.496,
+  "no_answer": 21
+ },
+ "epoch_0004": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 11
+ },
+ "epoch_0009": {
+  "n": 125,
+  "accuracy": 0.608,
+  "no_answer": 7
+ },
+ "epoch_0010": {
+  "n": 125,
+  "accuracy": 0.584,
+  "no_answer": 10
+ },
+ "epoch_0011": {
+  "n": 125,
+  "accuracy": 0.616,
+  "no_answer": 3
+ }
+}
