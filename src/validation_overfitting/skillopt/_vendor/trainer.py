@@ -17,6 +17,7 @@ from __future__ import annotations
 from ..compat import atomic_json, atomic_text, save_runtime_snapshot
 from ..longitudinal import fit_longitudinal_pairs
 
+import dataclasses
 import glob
 import json
 import math
@@ -1135,6 +1136,22 @@ class ReflACTTrainer:
                 )[1]))
             return selection_size[0]
 
+        def _pass_sd() -> tuple[float, str]:
+            """Pooled within-skill SD of one validation pass (hard), from every
+            skill measured at least twice; before that, the binomial maximum
+            sqrt(0.25 / n), which re-checks more rather than less."""
+            numerator = denominator = 0.0
+            for digest in set(sel_passes) | set(score_passes):
+                values = [value[0] for value in sel_passes.get(digest, {}).values()]
+                values += [value[0] for value in score_passes.get(digest, {}).values()]
+                if len(values) >= 2:
+                    mean = sum(values) / len(values)
+                    numerator += sum((value - mean) ** 2 for value in values)
+                    denominator += len(values) - 1
+            if denominator >= 2:
+                return (numerator / denominator) ** 0.5, "pooled"
+            return (0.25 / max(1, _selection_size())) ** 0.5, "binomial_max"
+
         def _scored(digest: str) -> bool:
             return recheck_fresh_score and len(score_passes.get(digest, {})) >= recheck_passes
 
@@ -1249,6 +1266,20 @@ class ReflACTTrainer:
         recheck_fresh_score = bool(cfg.get("gate_recheck_fresh_score", False))
         if recheck_fresh_score and not recheck_passes:
             raise ValueError("gate_recheck_fresh_score needs gate_recheck_passes")
+        # Local: a candidate becomes the best (deployed) skill only if the mean
+        # of its selection and fresh passes also beats the previous best's
+        # score; otherwise it replaces only the training (current) skill.
+        best_confirm = bool(cfg.get("gate_best_confirm", False))
+        if best_confirm and not recheck_fresh_score:
+            raise ValueError("gate_best_confirm needs gate_recheck_fresh_score")
+        # Local: re-check margin from the measured noise instead of a fixed
+        # number of items: z times the estimated standard deviation of
+        # (one candidate pass - the incumbent's k-pass mean).
+        recheck_margin_sd = float(cfg.get("gate_recheck_margin_sd", 0.0) or 0.0)
+        if recheck_margin_sd < 0 or (recheck_margin_sd and not recheck_passes):
+            raise ValueError("gate_recheck_margin_sd must be >= 0 and needs gate_recheck_passes")
+        if recheck_margin_sd and recheck_margin_items:
+            raise ValueError("set gate_recheck_margin_items or gate_recheck_margin_sd, not both")
         if recheck_passes and (slow_gate_with_selection or not use_gate):
             raise ValueError("gate_recheck_passes needs the strict gate and ungated slow updates")
         print(
@@ -1741,12 +1772,18 @@ class ReflACTTrainer:
                     )
                     margin = (recheck_margin_items / max(1, _selection_size())
                               if recheck_margin_items else 0.0)
+                    noise = None
+                    if recheck_margin_sd:
+                        pass_sd, noise_source = _pass_sd()
+                        # One candidate pass against the incumbent's k-pass mean.
+                        margin = recheck_margin_sd * pass_sd * (1.0 + 1.0 / recheck_passes) ** 0.5
+                        noise = {"pass_sd": pass_sd, "source": noise_source, "z": recheck_margin_sd}
                     first_beats = first_score > current_score
                     recheck_rec = {
                         "passes": recheck_passes, "first_pass_beats": first_beats,
-                        "margin_items": recheck_margin_items,
+                        "margin_items": recheck_margin_items, "margin_score": margin, "noise": noise,
                         "screened_in": first_beats or (
-                            bool(recheck_margin_items) and first_score >= current_score - margin - 1e-9),
+                            margin > 0 and first_score >= current_score - margin - 1e-9),
                         "candidate_first_hard": cand_hard,
                         "incumbent_score_before": current_score, "best_score_before": best_score,
                     }
@@ -1826,6 +1863,7 @@ class ReflACTTrainer:
                 step_rec["action"] = gate.action
                 prev_current = current_score
                 prev_best = best_score
+                prev_best_skill, prev_best_step = best_skill, best_step
                 current_skill = gate.current_skill
                 current_score = gate.current_score
                 best_skill = gate.best_skill
@@ -1838,6 +1876,26 @@ class ReflACTTrainer:
                     notify("stage", name=f"epoch_{epoch:04d}/step_{global_step:04d}")
                     fresh_hard, _, fresh_score = _score(candidate_skill, cand_hash)
                     current_score = fresh_score
+                    if best_confirm and gate.action == "accept_new_best":
+                        both = {**{f"select_{key}": value for key, value in sel_passes[cand_hash].items()},
+                                **{f"fresh_{key}": value for key, value in score_passes[cand_hash].items()}}
+                        combined = _pass_mean(candidate_skill, "combined", {"combined": both})[2]
+                        confirmed = combined > prev_best
+                        if "recheck" in step_rec:
+                            step_rec["recheck"].update(best_confirm_score=combined, best_confirmed=confirmed)
+                        if not confirmed:
+                            # Keep the deployed skill; the candidate stays the
+                            # training (current) skill only.
+                            best_skill, best_score, best_step = prev_best_skill, prev_best, prev_best_step
+                            gate = dataclasses.replace(
+                                gate, action="accept", best_skill=best_skill,
+                                best_score=best_score, best_step=best_step,
+                            )
+                            step_rec["action"] = gate.action
+                            print(
+                                f"    [6/6 CONFIRM] selection+fresh mean {combined:.4f} <= best "
+                                f"{prev_best:.4f}: training skill only"
+                            )
                     if gate.action == "accept_new_best":
                         best_score = fresh_score
                     if "recheck" in step_rec:

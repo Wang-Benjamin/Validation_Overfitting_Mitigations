@@ -369,7 +369,17 @@ the incumbent, the best skill and the reported score.
 measured after the decision instead; the selection passes only decide.
 [`configs/skillopt_livemath_recheck_fresh.yaml`](configs/skillopt_livemath_recheck_fresh.yaml)
 combines both fixes (k = 4, m = 1; `VARIANT=recheck_fresh`,
-`results_v12_recheck_fresh/`):
+`results_v12_recheck_fresh/`). Two more options close the remaining gaps:
+`gate_best_confirm: true` lets a candidate replace the best (deployed) skill
+only if its selection and fresh passes together also beat the previous best
+(seed 0 of v12 replaced the deployed skill on its selection passes alone; its
+test fell 3 points), and `gate_recheck_margin_sd: z` sets the near-miss margin
+to z times the per-pass noise pooled from repeated passes, so it carries over
+to other validation sizes and decoders.
+[`configs/skillopt_livemath_recheck_confirm.yaml`](configs/skillopt_livemath_recheck_confirm.yaml)
+is this final gate (`VARIANT=recheck_confirm`); `VARIANT=qwenopt` and
+`VARIANT=qwenopt_confirm` run the upstream and final gates with Qwen3.5-4B as
+its own optimizer (no API cost; vLLM with `--max-model-len 65536`):
 
 ```bash
 VARIANT=recheck_fresh bash scripts/server/qwen35_livemath.sh run 0

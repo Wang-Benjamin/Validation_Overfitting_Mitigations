@@ -153,6 +153,12 @@ class SkillOptConfig:
     # instead of the passes that selected it (removes the winner's-curse bias
     # from the incumbent's and best's scores and from the reported score).
     gate_recheck_fresh_score: bool = False
+    # A candidate becomes the best (deployed) skill only if its selection and
+    # fresh passes together also beat the previous best's score.
+    gate_best_confirm: bool = False
+    # Re-check margin as z times the estimated noise of (one candidate pass
+    # - the incumbent's k-pass mean), instead of gate_recheck_margin_items.
+    gate_recheck_margin_sd: float = 0.0
     output_dir: str = "results_v7"
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
@@ -199,7 +205,7 @@ class SkillOptConfig:
         if self.proposal_guidance not in PROPOSAL_GUIDANCE_MODES:
             raise ValueError(f"proposal_guidance must be one of {PROPOSAL_GUIDANCE_MODES}")
         for name in ("use_slow_update", "use_meta_skill", "slow_update_gate", "candidate_test_evaluation",
-                     "gate_recheck_fresh_score"):
+                     "gate_recheck_fresh_score", "gate_best_confirm"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a boolean")
         _integer("livemath_exec_timeout", self.livemath_exec_timeout, minimum=1)
@@ -209,6 +215,13 @@ class SkillOptConfig:
             raise ValueError("gate_recheck_margin_items requires gate_recheck_passes")
         if self.gate_recheck_fresh_score and not self.gate_recheck_passes:
             raise ValueError("gate_recheck_fresh_score requires gate_recheck_passes")
+        if self.gate_best_confirm and not self.gate_recheck_fresh_score:
+            raise ValueError("gate_best_confirm requires gate_recheck_fresh_score")
+        _number("gate_recheck_margin_sd", self.gate_recheck_margin_sd, minimum=0)
+        if self.gate_recheck_margin_sd and not self.gate_recheck_passes:
+            raise ValueError("gate_recheck_margin_sd requires gate_recheck_passes")
+        if self.gate_recheck_margin_sd and self.gate_recheck_margin_items:
+            raise ValueError("set gate_recheck_margin_items or gate_recheck_margin_sd, not both")
         if self.gate_recheck_passes and self.slow_update_gate:
             raise ValueError("gate_recheck_passes requires slow_update_gate: false")
         if not self.seeds or len(set(self.seeds)) != len(self.seeds):

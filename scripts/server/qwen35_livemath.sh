@@ -15,7 +15,11 @@
 # results_v10_recheck/); VARIANT=recheck_near adds the near-miss re-check
 # (configs/skillopt_livemath_recheck_near.yaml, results_v11_recheck_near/);
 # VARIANT=recheck_fresh also scores accepted skills by fresh passes
-# (configs/skillopt_livemath_recheck_fresh.yaml, results_v12_recheck_fresh/).
+# (configs/skillopt_livemath_recheck_fresh.yaml, results_v12_recheck_fresh/);
+# VARIANT=recheck_confirm is the final noise-aware gate (results_v13_recheck_confirm/);
+# VARIANT=qwenopt / qwenopt_confirm use Qwen3.5-4B as its own optimizer with the
+# upstream / noise-aware gate (results_v14_qwenopt/, results_v15_qwenopt_confirm/;
+# vLLM must serve --max-model-len 65536: start vLLM with the same VARIANT).
 # Windows and logs get a _<VARIANT> suffix.
 set -euo pipefail
 VARIANT="${VARIANT:-}"
@@ -24,8 +28,13 @@ case "$VARIANT" in
   recheck) CONFIG=configs/skillopt_livemath_recheck.yaml ;;
   recheck_near) CONFIG=configs/skillopt_livemath_recheck_near.yaml ;;
   recheck_fresh) CONFIG=configs/skillopt_livemath_recheck_fresh.yaml ;;
-  *) echo "VARIANT must be empty, recheck, recheck_near or recheck_fresh" >&2; exit 2 ;;
+  recheck_confirm) CONFIG=configs/skillopt_livemath_recheck_confirm.yaml ;;
+  qwenopt) CONFIG=configs/skillopt_livemath_qwenopt.yaml ;;
+  qwenopt_confirm) CONFIG=configs/skillopt_livemath_qwenopt_confirm.yaml ;;
+  *) echo "VARIANT must be empty, recheck, recheck_near, recheck_fresh, recheck_confirm, qwenopt or qwenopt_confirm" >&2; exit 2 ;;
 esac
+# Qwen3.5-4B as its own optimizer needs a longer context for optimizer prompts.
+case "$VARIANT" in qwenopt*) QWEN35_MAX_MODEL_LEN="${QWEN35_MAX_MODEL_LEN:-65536}" ;; esac
 MODEL_NAME=qwen35
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 cd "$REPO"

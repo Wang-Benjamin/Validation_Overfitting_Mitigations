@@ -118,7 +118,7 @@ def test_failed_calls_stop_the_run_and_are_retried_on_resume(tmp_path):
     assert calls[-1] == ["a", "b"]
 
 
-def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False, streak=0):
+def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False, streak=0, base_mod=2):
     """Fake Qwen3.5 (right answer iff the skill has a CHECK line) and gpt-5.5.
 
     lucky=True: a CHECK skill is right only the first time it sees a prompt
@@ -128,7 +128,9 @@ def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False, streak=0):
     minus one validation item (one item below the incumbent), and every
     later pass is right (a better candidate with one unlucky pass).
     streak=n: a CHECK skill is right on its first n passes of a prompt and
-    wrong afterwards (lucky selection passes, poor fresh passes)."""
+    wrong afterwards (lucky selection passes, poor fresh passes); the initial
+    skill is then right unless the question number is a multiple of base_mod
+    (2: ~50%, 3: ~67%)."""
     from skillopt.model import openai_compatible_backend as transport
     from validation_overfitting.skillopt import runner
 
@@ -175,7 +177,8 @@ def _fake_endpoints(monkeypatch, *, lucky=False, unlucky=False, streak=0):
                     counts[(system, user)] = count + 1
                 correct = count < streak
             else:
-                correct = int(number.split(":")[1]) % 2 == 0
+                correct = int(number.split(":")[1]) % base_mod != 0 if base_mod != 2 \
+                    else int(number.split(":")[1]) % 2 == 0
         elif unlucky:
             even = int(number.split(":")[1]) % 2 == 0
             if correct:
@@ -432,3 +435,64 @@ def test_fresh_config():
     assert not load_config(ROOT / "configs" / "skillopt_livemath_recheck_near.yaml").gate_recheck_fresh_score
     with pytest.raises(ValueError, match="fresh_score requires gate_recheck_passes"):
         SkillOptConfig(models=fresh.models, datasets=fresh.datasets, gate_recheck_fresh_score=True)
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_best_confirm_keeps_the_deployed_skill(tmp_path, monkeypatch, confirm):
+    """Selection passes all lucky (1.0), fresh passes all wrong (0.0): the
+    8-pass mean (0.5) is below the initial skill (~0.65). With
+    gate_best_confirm the candidate replaces only the training skill."""
+    pytest.importorskip("skillopt")
+    _fake_endpoints(monkeypatch, streak=3, base_mod=3)
+    run_dir = Path(_run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False, gate_recheck_passes=3,
+                                gate_recheck_fresh_score=True, gate_best_confirm=confirm)["run_dir"])
+    record = json.loads((run_dir / "native" / "steps" / "step_0001" / "step_record.json").read_text())
+    recheck = record["recheck"]
+    baseline = json.loads((run_dir / "metrics" / "events.jsonl").read_text().splitlines()[0])["validation_accuracy"]
+    assert 0.5 < baseline < 0.7 and recheck["candidate_mean_hard"] == 1.0 and recheck["fresh_score"] == 0.0
+    events = [json.loads(line) for line in (run_dir / "metrics" / "events.jsonl").read_text().splitlines()]
+    epoch = [event for event in events if event["record_type"] == "epoch"][-1]
+    if confirm:
+        assert recheck["best_confirm_score"] == 0.5 and recheck["best_confirmed"] is False
+        assert record["action"] == "accept" and record["best_score"] == pytest.approx(baseline)
+        assert record["current_score"] == 0.0
+        assert epoch["skill_version"] == 1 and epoch["deployed_skill_version"] == 0
+        best = (run_dir / "native" / "best_skill.md").read_text()
+        assert "CHECK:" not in best  # the deployed skill is still the initial one
+    else:
+        assert "best_confirmed" not in recheck and record["action"] == "accept_new_best"
+        assert record["best_score"] == 0.0 and epoch["deployed_skill_version"] == 1
+
+
+def test_noise_margin_rechecks_a_near_miss_before_noise_is_known(tmp_path, monkeypatch):
+    """gate_recheck_margin_sd: with one pass per skill the noise is the binomial
+    maximum sqrt(0.25/17), so a first pass one item below is re-checked."""
+    pytest.importorskip("skillopt")
+    _fake_endpoints(monkeypatch, unlucky=True)
+    run_dir = Path(_run_fixture(tmp_path, epochs=1, candidate_test_evaluation=False,
+                                gate_recheck_passes=3, gate_recheck_margin_sd=1.0)["run_dir"])
+    recheck = json.loads((run_dir / "native" / "steps" / "step_0001" / "step_record.json").read_text())["recheck"]
+    assert recheck["noise"]["source"] == "binomial_max"
+    assert recheck["noise"]["pass_sd"] == pytest.approx((0.25 / 17) ** 0.5)
+    assert recheck["margin_score"] == pytest.approx((0.25 / 17) ** 0.5 * (1 + 1 / 3) ** 0.5)
+    assert recheck["screened_in"] and not recheck["first_pass_beats"]
+
+
+def test_final_gate_and_qwen_optimizer_configs():
+    confirm = load_config(ROOT / "configs" / "skillopt_livemath_recheck_confirm.yaml")
+    assert (confirm.gate_recheck_passes, confirm.gate_recheck_margin_items, confirm.gate_recheck_margin_sd) == (4, 0, 1.0)
+    assert confirm.gate_recheck_fresh_score and confirm.gate_best_confirm
+    assert confirm.output_dir == "results_v13_recheck_confirm"
+    for name, out, gated in (("skillopt_livemath_qwenopt.yaml", "results_v14_qwenopt", False),
+                             ("skillopt_livemath_qwenopt_confirm.yaml", "results_v15_qwenopt_confirm", True)):
+        config = load_config(ROOT / "configs" / name)
+        model = config.models[0]
+        assert model.optimizer_model is None and not model.separate_optimizer
+        assert (model.context_window, model.max_tokens, model.enable_thinking) == (65536, 16384, True)
+        assert config.output_dir == out and config.gate_best_confirm is gated
+        assert (config.epochs, config.batch_size, config.learning_rate) == (confirm.epochs, confirm.batch_size, confirm.learning_rate)
+    with pytest.raises(ValueError, match="not both"):
+        SkillOptConfig(models=confirm.models, datasets=confirm.datasets, gate_recheck_passes=2,
+                       gate_recheck_margin_items=1, gate_recheck_margin_sd=1.0)
+    with pytest.raises(ValueError, match="requires gate_recheck_fresh_score"):
+        SkillOptConfig(models=confirm.models, datasets=confirm.datasets, gate_recheck_passes=2, gate_best_confirm=True)

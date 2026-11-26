@@ -51,6 +51,12 @@ results_v11_recheck_near/*
 !results_v11_recheck_near/summary/
 results_v12_recheck_fresh/*
 !results_v12_recheck_fresh/summary/
+results_v13_recheck_confirm/*
+!results_v13_recheck_confirm/summary/
+results_v14_qwenopt/*
+!results_v14_qwenopt/summary/
+results_v15_qwenopt_confirm/*
+!results_v15_qwenopt_confirm/summary/
 backups/
 runs_skillopt_smoke/
 runs_skillopt_smoke_v7/

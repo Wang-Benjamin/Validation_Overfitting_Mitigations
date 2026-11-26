@@ -420,6 +420,7 @@ class CachedBackend:
             raise ValueError(f"Endpoint does not serve {self.config['model']!r}; available IDs: {available}")
         from skillopt.model import chat_optimizer, chat_target
 
+        thinking = self.optimizer is None and bool(self.config.get("enable_thinking", False))
         with self.operation("preflight/target"):
             chat_target(system="Answer briefly.", user="Reply with ready.",
                         max_completion_tokens=16, stage="preflight_target")
@@ -427,13 +428,15 @@ class CachedBackend:
             # Reasoning optimizers spend part of the completion budget thinking.
             answer, usage = chat_optimizer(system="Return only a valid JSON object.",
                 user='Return exactly {"ready": true}.',
-                max_completion_tokens=64 if self.optimizer is None else 2048,
+                # Reasoning optimizers (hosted, or a local thinking model)
+                # spend part of the budget before the JSON.
+                max_completion_tokens=2048 if self.optimizer is not None or thinking else 64,
                 stage="preflight_optimizer")
         if self.optimizer is None:
             # Grammar-constrained corrections are a vLLM feature of the local optimizer.
             with self.operation("preflight/optimizer_grammar"):
                 chat_optimizer(system="Return only a valid JSON object.",
-                    user='Return exactly {"ready": true}.', max_completion_tokens=64,
+                    user='Return exactly {"ready": true}.', max_completion_tokens=2048 if thinking else 64,
                     stage="preflight_optimizer_grammar")
         try:
             parsed = json.loads(answer)

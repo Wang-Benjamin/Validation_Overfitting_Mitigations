@@ -35,6 +35,11 @@ imported from that exact installed upstream revision.
   incumbent (ties included). `gate_recheck_fresh_score: true` scores an
   accepted skill by k fresh passes (`score_passes`, `native/rescore/`) instead
   of the passes that selected it; the incumbent and best then use those scores.
+  `gate_best_confirm: true` makes an accepted candidate the best (deployed)
+  skill only if the mean of its selection and fresh passes also beats the
+  previous best; otherwise it replaces only the current (training) skill.
+  `gate_recheck_margin_sd: z` sets the near-miss margin to z times the pooled
+  per-pass noise (binomial maximum until two passes of a skill exist).
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

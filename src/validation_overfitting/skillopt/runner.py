@@ -309,8 +309,12 @@ class ExperimentObserver:
             rows = [row for row in _read_native_history(self.run_dir) if row["epoch"] == epoch]
             n = sum(row.get("rollout_n", 0) for row in rows)
             correct = sum(round(row.get("rollout_hard", 0) * row.get("rollout_n", 0)) for row in rows)
+            # The best (deployed) skill: the last update accepted as a new best.
+            # With re-check variants an "accept" changes only the training skill.
+            deployed = next((row["skill_version"] for row in reversed(self.events)
+                             if row["record_type"] == "update" and row.get("action") == "accept_new_best"), 0)
             event = {
-                **retained, "record_type": "epoch", "event_id": event_id,
+                **retained, "record_type": "epoch", "event_id": event_id, "deployed_skill_version": deployed,
                 "epoch": epoch, "step": step, "update_type": None, "action": None,
                 "accepted": bool(accepted), "accepted_update_count": accepted,
                 "candidate_validation_accuracy": None,

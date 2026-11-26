@@ -12,7 +12,10 @@ case "${VARIANT:-}" in
   recheck) ROOT=results_v10_recheck ;;
   recheck_near) ROOT=results_v11_recheck_near ;;
   recheck_fresh) ROOT=results_v12_recheck_fresh ;;
-  *) echo "VARIANT must be empty, recheck, recheck_near or recheck_fresh" >&2; exit 2 ;;
+  recheck_confirm) ROOT=results_v13_recheck_confirm ;;
+  qwenopt) ROOT=results_v14_qwenopt ;;
+  qwenopt_confirm) ROOT=results_v15_qwenopt_confirm ;;
+  *) echo "unknown VARIANT $VARIANT" >&2; exit 2 ;;
 esac
 BASE=$ROOT/livemath/skillopt/qwen35/val_10000
 DEST=$ROOT/summary/livemath_qwen35
