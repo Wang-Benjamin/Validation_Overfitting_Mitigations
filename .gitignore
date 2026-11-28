@@ -57,6 +57,8 @@ results_v14_qwenopt/*
 !results_v14_qwenopt/summary/
 results_v15_qwenopt_confirm/*
 !results_v15_qwenopt_confirm/summary/
+results_v16_qwenopt_confirm/*
+!results_v16_qwenopt_confirm/summary/
 backups/
 runs_skillopt_smoke/
 runs_skillopt_smoke_v7/

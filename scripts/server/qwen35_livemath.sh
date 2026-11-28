@@ -30,7 +30,7 @@ case "$VARIANT" in
   recheck_fresh) CONFIG=configs/skillopt_livemath_recheck_fresh.yaml ;;
   recheck_confirm) CONFIG=configs/skillopt_livemath_recheck_confirm.yaml ;;
   qwenopt) CONFIG=configs/skillopt_livemath_qwenopt.yaml ;;
-  qwenopt_confirm) CONFIG=configs/skillopt_livemath_qwenopt_confirm.yaml ;;
+  qwenopt_confirm) CONFIG=configs/skillopt_livemath_qwenopt_confirm.yaml ;;  # results_v16
   *) echo "VARIANT must be empty, recheck, recheck_near, recheck_fresh, recheck_confirm, qwenopt or qwenopt_confirm" >&2; exit 2 ;;
 esac
 # Qwen3.5-4B as its own optimizer needs a longer context for optimizer prompts.

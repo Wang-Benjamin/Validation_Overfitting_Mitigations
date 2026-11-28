@@ -30,8 +30,17 @@ ws ::= [ \n\r\t]*
 
 
 def constrained_extra_body(existing: dict | None = None) -> dict:
-    """Keep model chat-template arguments alongside the decoding constraint."""
-    return {**(existing or {}), "structured_outputs": {"grammar": JSON_TEXT_GRAMMAR}}
+    """Keep model chat-template arguments alongside the decoding constraint.
+
+    A thinking model (chat_template_kwargs.enable_thinking) answers a
+    constrained correction without thinking: the grammar applies only after
+    the reasoning ends, and an unbounded reasoning pass before a short JSON
+    object can outlast the request timeout (Qwen3.5-4B as its own optimizer
+    timed out on every retry of one analyst correction)."""
+    body = {**(existing or {}), "structured_outputs": {"grammar": JSON_TEXT_GRAMMAR}}
+    if isinstance(body.get("chat_template_kwargs"), dict) and body["chat_template_kwargs"].get("enable_thinking"):
+        body["chat_template_kwargs"] = {**body["chat_template_kwargs"], "enable_thinking": False}
+    return body
 
 
 def native_smoke_check() -> dict:

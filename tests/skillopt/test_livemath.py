@@ -484,7 +484,7 @@ def test_final_gate_and_qwen_optimizer_configs():
     assert confirm.gate_recheck_fresh_score and confirm.gate_best_confirm
     assert confirm.output_dir == "results_v13_recheck_confirm"
     for name, out, gated in (("skillopt_livemath_qwenopt.yaml", "results_v14_qwenopt", False),
-                             ("skillopt_livemath_qwenopt_confirm.yaml", "results_v15_qwenopt_confirm", True)):
+                             ("skillopt_livemath_qwenopt_confirm.yaml", "results_v16_qwenopt_confirm", True)):
         config = load_config(ROOT / "configs" / name)
         model = config.models[0]
         assert model.optimizer_model is None and not model.separate_optimizer
@@ -496,3 +496,13 @@ def test_final_gate_and_qwen_optimizer_configs():
                        gate_recheck_margin_items=1, gate_recheck_margin_sd=1.0)
     with pytest.raises(ValueError, match="requires gate_recheck_fresh_score"):
         SkillOptConfig(models=confirm.models, datasets=confirm.datasets, gate_recheck_passes=2, gate_best_confirm=True)
+
+
+def test_constrained_corrections_turn_thinking_off():
+    from validation_overfitting.skillopt.structured import constrained_extra_body
+
+    body = constrained_extra_body({"chat_template_kwargs": {"enable_thinking": True, "other": 1}})
+    assert body["chat_template_kwargs"] == {"enable_thinking": False, "other": 1} and "structured_outputs" in body
+    assert constrained_extra_body({"chat_template_kwargs": {"enable_thinking": False}})["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "chat_template_kwargs" not in constrained_extra_body(None)
+    assert load_config(ROOT / "configs" / "skillopt_livemath_qwenopt_confirm.yaml").models[0].api_timeout == 1800

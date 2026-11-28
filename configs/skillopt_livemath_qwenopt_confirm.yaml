@@ -1,5 +1,9 @@
 # Weak-optimizer condition with the noise-aware gate: Qwen3.5-4B proposes its
 # own skill edits; gate as in skillopt_livemath_recheck_confirm.yaml.
+# Rerun of results_v15_qwenopt_confirm, which stopped at epoch 8: one analyst
+# correction outlasted the 300 s request timeout on every retry. Optimizer
+# requests may now take 1800 s (api_timeout), and constrained corrections are
+# answered without thinking (structured.constrained_extra_body).
 #
 # Adaptive validation overfitting on LiveMathematicianBench, as SkillOpt runs it.
 # Target Qwen3.5-4B (the paper's small target: 22.4 -> 52.0 on this benchmark),
@@ -25,6 +29,8 @@ models:
     target_request: upstream
     enable_thinking: true
     optimizer_max_tokens: 16384
+    # Local thinking optimizer on a shared GPU: long analyst/merge answers.
+    api_timeout: 1800
 
 datasets:
   - name: livemath
@@ -66,4 +72,4 @@ gate_recheck_passes: 4
 gate_recheck_fresh_score: true
 gate_best_confirm: true
 gate_recheck_margin_sd: 1.0
-output_dir: results_v15_qwenopt_confirm
+output_dir: results_v16_qwenopt_confirm

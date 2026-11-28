@@ -14,7 +14,8 @@ case "${VARIANT:-}" in
   recheck_fresh) ROOT=results_v12_recheck_fresh ;;
   recheck_confirm) ROOT=results_v13_recheck_confirm ;;
   qwenopt) ROOT=results_v14_qwenopt ;;
-  qwenopt_confirm) ROOT=results_v15_qwenopt_confirm ;;
+  qwenopt_confirm) ROOT=results_v16_qwenopt_confirm ;;
+  qwenopt_confirm_v15) ROOT=results_v15_qwenopt_confirm ;;  # stopped at epoch 8
   *) echo "unknown VARIANT $VARIANT" >&2; exit 2 ;;
 esac
 BASE=$ROOT/livemath/skillopt/qwen35/val_10000
