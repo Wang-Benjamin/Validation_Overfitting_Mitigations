@@ -34,6 +34,8 @@ def _read(path: Path) -> dict:
 
 def selections(config: SkillOptConfig, filters: dict | None = None):
     filters = filters or {}
+    if any(d.name == "livemath" for d in config.datasets):
+        raise ValueError("Use validation_overfitting.livemath_plateau for deferred test scoring")
     dimensions = (
         ("models", config.models, lambda value: value.name),
         ("datasets", config.datasets, lambda value: value.name),

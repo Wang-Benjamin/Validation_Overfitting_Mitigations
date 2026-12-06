@@ -63,3 +63,8 @@ To update upstream, review the paper/code protocol, change the dependency pin,
 regenerate this diff from the pristine upstream trainer, and rerun the
 interruption, extension, and data-isolation tests. Do not replace the pin with
 an unversioned branch or an arbitrary PyPI version.
+
+The opt-in HARP plateau adapter can restore its selection policy from progress
+and rebase the hard gate after a completed epoch. Its active-only score cache,
+new incumbent ranking, and policy state share the epoch generation. The legacy
+adapter has no selection policy and retains the original history cache behavior.

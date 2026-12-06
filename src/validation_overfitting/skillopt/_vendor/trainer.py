@@ -1102,7 +1102,11 @@ class ReflACTTrainer:
 
         # ── Selection cache ──────────────────────────────────────────────
         sel_cache: dict[str, tuple[float, float]] = dict((runtime_state or {}).get("selection_cache", {}))
-        for rec in history:
+        selection = getattr(adapter, "selection_policy", None)
+        if selection is not None:
+            selection.restore(progress)
+        # For versioned sets the generation already contains the complete active cache.
+        for rec in ([] if selection is not None else history):
             sh = rec.get("candidate_hash", "")
             if sh and rec.get("selection_hard") is not None:
                 sel_cache[sh] = (rec["selection_hard"], rec["selection_soft"])
@@ -1199,6 +1203,8 @@ class ReflACTTrainer:
                 global_step = epoch * steps_per_epoch
                 continue
             if int(progress.get("epoch", 0)) != epoch:
+                if selection is not None:
+                    progress["round_start_score"] = current_score
                 progress.update(epoch=epoch, phase="steps")
                 progress.pop("epoch_fast_skill", None)
             if dataloader is not None:
@@ -1264,6 +1270,9 @@ class ReflACTTrainer:
                     "timing": {},
                     "tokens": {},
                 }
+
+                if selection is not None:
+                    step_rec["set_version"] = progress["selection"]["version"]
 
                 # ── Accumulation: Rollout + Reflect ──────────────────────
                 all_failure_patches: list[dict] = []
@@ -1997,6 +2006,8 @@ class ReflACTTrainer:
                         slow_result["time_s"] = slow_time
                         slow_result["prev_hard"] = prev_hard
                         slow_result["curr_hard"] = curr_hard
+                        if selection is not None:
+                            slow_result["set_version"] = progress["selection"]["version"]
                         slow_result["candidate_hash"] = slow_candidate_hash
                         slow_result["update_origin"] = "slow_update_momentum"
                         slow_result["update_target"] = (
@@ -2269,6 +2280,16 @@ class ReflACTTrainer:
                     with open(meta_skill_done_path, "w") as f:
                         json.dump(meta_skill_result, f, indent=2, ensure_ascii=False)
 
+            if selection is not None:
+                new_scores = selection.finish_epoch(
+                    progress, epoch, progress["round_start_score"], current_score, current_skill)
+                if new_scores is not None:
+                    sel_cache.clear()
+                    sel_cache[skill_hash(current_skill)] = new_scores
+                    current_score = best_score = new_scores[0]
+                    best_skill, best_step, best_origin = current_skill, global_step, current_origin
+                    with open(os.path.join(out_root, "best_skill.md"), "w") as stream:
+                        stream.write(best_skill)
             progress.update(phase="epoch_done", completed_epochs=epoch)
             _persist_runtime_state(global_step)
             notify("epoch", epoch=epoch, step=global_step, skill=current_skill, validation_accuracy=current_score)
@@ -2567,6 +2588,15 @@ class ReflACTTrainer:
             "total_wall_time_s": round(total_wall, 1),
             "token_summary": token_summary,
         }
+        if selection is not None:
+            rounds = progress["selection"]["rounds"]
+            summary["baseline_selection_hard"] = rounds[0]["start_correct"] / rounds[0]["size"]
+            summary["baseline_set_version"] = 0
+            summary["best_set_version"] = progress["selection"]["version"]
+            for stats, completed in zip(epoch_stats, rounds):
+                score = completed["end_correct"] / completed["size"]
+                stats.update(set_version=completed["version"], current_score_at_epoch_end=score,
+                             best_score_at_epoch_end=score)
         with open(os.path.join(out_root, "summary.json"), "w") as f:
             json.dump(summary, f, indent=2, ensure_ascii=False)
 

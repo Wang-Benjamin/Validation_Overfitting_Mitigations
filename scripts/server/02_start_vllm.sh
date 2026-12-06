@@ -15,6 +15,16 @@ if [ ! -f "$TEMPLATE" ]; then
   echo "Missing $TEMPLATE. Run scripts/server/01_setup.sh first." >&2
   exit 1
 fi
+if ! command -v "$TMUX_BIN" >/dev/null 2>&1; then
+  echo "Starting $QWEN_MODEL in the foreground. Keep this terminal open and run preflight in a second terminal."
+  mkdir -p "$LOG_DIR"
+  extra_args=()
+  read -r -a extra_args <<< "$VLLM_EXTRA_ARGS"
+  "$VLLM_PREFIX/bin/vllm" serve "$QWEN_MODEL" --revision "$QWEN_REVISION" \
+    --port "$PORT" --api-key "$API_KEY" --max-model-len "$MAX_MODEL_LEN" --gpu-memory-utilization 0.90 \
+    --chat-template "$TEMPLATE" "${extra_args[@]}" 2>&1 | tee -a "$LOG_DIR/vllm.log"
+  exit 0
+fi
 if ! tmux_has_session vllm; then
   start_vllm
   echo "vLLM started in tmux session vllm (max-model-len $MAX_MODEL_LEN). Log: $LOG_DIR/vllm.log"

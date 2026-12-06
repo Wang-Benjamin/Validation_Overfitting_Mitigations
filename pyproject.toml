@@ -36,7 +36,7 @@ validation-overfitting = "validation_overfitting.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"validation_overfitting.skillopt._vendor" = ["LICENSE", "*.md", "*.patch"]
+"validation_overfitting.skillopt._vendor" = ["LICENSE", "*.md", "*.patch", "legacy_fingerprints.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

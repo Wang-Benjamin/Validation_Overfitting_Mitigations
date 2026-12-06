@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 
-DATASET_NAMES = ("harp", "math")
+DATASET_NAMES = ("harp", "math", "livemath")
 TRAIN_SAMPLING_MODES = ("fixed", "per_epoch")
 SUMMARY_MODES = ("map_reduce", "rolling", "error_tagging")
 # error_grounded_v1: map-reduce error ledger plus sampled failed examples

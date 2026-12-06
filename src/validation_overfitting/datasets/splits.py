@@ -35,13 +35,17 @@ def _stratified_fixed_test_70_15_15(
     therefore shares one test set while train and validation vary per seed.
     """
 
+    n = round(len(examples) * 0.15)
+    return _stratified_fixed_test(examples, split_seed, seed, n, n)
+
+
+def _stratified_fixed_test(examples, split_seed, seed, n_test, n_val):
     groups: dict[str, list[Example]] = defaultdict(list)
     for example in examples:
         groups[example.category or ""].append(example)
     total = len(examples)
-    n_test, n_val = round(total * 0.15), round(total * 0.15)
     if min(total - n_test - n_val, n_val, n_test) <= 0:
-        raise ValueError("dataset needs enough rows for nonempty 70/15/15 splits")
+        raise ValueError("dataset needs enough rows for nonempty stratified splits")
     by_id = {category: sorted(group, key=lambda example: example.id) for category, group in sorted(groups.items())}
     test_order = {category: _shuffle(group, _category_seed(split_seed, category)) for category, group in by_id.items()}
     test_quotas = _proportional_quotas({k: len(v) for k, v in by_id.items()}, n_test)
@@ -170,3 +174,25 @@ def candidate_test_subset(test: Sequence[Example], size: int | str, split_seed: 
         ordered = _shuffle(sorted(group, key=lambda example: example.id), _category_seed(split_seed, f"candidate-test:{level}"))
         chosen.update(example.id for example in ordered[: quotas[level]])
     return tuple(example for example in test if example.id in chosen)
+
+
+def harp_plateau_split(examples, split_seed, seed):
+    """Allocate global seats first, then apply level/subject quotas within each draw."""
+    seats = {"train": 75, "active": 10, "reserve": 5, "test": 10}
+    # Hamilton apportionment for an arbitrary pool size (ties by split name).
+    n = len(examples)
+    counts = {key: n * weight // 100 for key, weight in seats.items()}
+    order = sorted(seats, key=lambda key: (-(n * seats[key] % 100), key))
+    for key in order[:n - sum(counts.values())]:
+        counts[key] += 1
+    if min(counts.values()) == 0:
+        raise ValueError("HARP plateau experiment needs four nonempty splits")
+    train, pool, test = _stratified_fixed_test(
+        examples, split_seed, seed, counts["test"], counts["active"] + counts["reserve"])
+    groups = defaultdict(list)
+    for ex in pool:
+        groups[ex.category].append(ex)
+    quotas = _proportional_quotas({key: len(group) for key, group in groups.items()}, counts["reserve"])
+    reserve_ids = {ex.id for key, group in groups.items() for ex in group[:quotas[key]]}
+    return train, tuple(ex for ex in pool if ex.id not in reserve_ids), tuple(
+        ex for ex in pool if ex.id in reserve_ids), test

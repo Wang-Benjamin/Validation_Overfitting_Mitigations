@@ -29,7 +29,7 @@ from ..utils.hashing import _stable_hash
 from .base import DatasetBundle, Example
 from .harp_reference import harp_reference_check
 from .hub import _required_text, download_pinned
-from .splits import _normalize_task, _stratified_fixed_test_70_15_15
+from .splits import _normalize_task, _stratified_fixed_test_70_15_15, harp_plateau_split
 
 
 HARP_COMMIT = "dac2734ff6443bcaf3bbdcb10f13cf21ae9729c2"
@@ -234,6 +234,7 @@ class HarpDataset:
         source_url: str = HARP_RAW_URL,
         sha256: str = HARP_RAW_SHA256,
         split_seed: int = 0,
+        plateau_split: bool = False,
         **options: Any,
     ) -> DatasetBundle:
         rows = _load_harp_rows(rows_by_split, source_url, sha256)
@@ -246,9 +247,20 @@ class HarpDataset:
             else:
                 examples.append(example)
         examples, dropped = _deduplicate_harp(examples)
-        train, validation, test = _stratified_fixed_test_70_15_15(
-            examples, split_seed=split_seed, seed=seed
-        )
+        partition = {"split": "stratified_70_15_15"}
+        if plateau_split:
+            train, active, reserve, test = harp_plateau_split(examples, split_seed, seed)
+            validation = active + reserve
+            groups = dict(train=train, initial_active=active, reserve=reserve, test=test)
+            partition = {
+                "split": "stratified_75_10_5_10",
+                "partition_ids": {k: [ex.id for ex in v] for k, v in groups.items()},
+                "partition_sizes": {k: len(v) for k, v in groups.items()},
+            }
+        else:
+            train, validation, test = _stratified_fixed_test_70_15_15(
+                examples, split_seed=split_seed, seed=seed)
+
         # Reference solutions may reach the proposer only for training problems.
         validation, test = _without_private_metadata(validation), _without_private_metadata(test)
         return DatasetBundle(
@@ -266,7 +278,7 @@ class HarpDataset:
                 "format_counts": dict(
                     sorted(Counter(example.grading_payload["format"] for example in examples).items())
                 ),
-                "split": "stratified_70_15_15",
+                **partition,
                 "stratify_by": ["level", "subject"],
                 "split_seed": split_seed,
                 "deduplicated_count": len(dropped["repeated"]) + len(dropped["conflicting_answers"]),

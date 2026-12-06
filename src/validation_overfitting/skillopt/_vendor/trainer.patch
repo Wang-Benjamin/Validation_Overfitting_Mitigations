@@ -161,16 +161,22 @@
                      "current_skill_path": os.path.join(
                          out_root, "skills", f"skill_v{last_completed_step:04d}.md",
                      ),
-@@ -1075,7 +1101,7 @@
+@@ -1075,8 +1101,12 @@
              )
  
          # ── Selection cache ──────────────────────────────────────────────
 -        sel_cache: dict[str, tuple[float, float]] = {}
+-        for rec in history:
 +        sel_cache: dict[str, tuple[float, float]] = dict((runtime_state or {}).get("selection_cache", {}))
-         for rec in history:
++        selection = getattr(adapter, "selection_policy", None)
++        if selection is not None:
++            selection.restore(progress)
++        # For versioned sets the generation already contains the complete active cache.
++        for rec in ([] if selection is not None else history):
              sh = rec.get("candidate_hash", "")
              if sh and rec.get("selection_hard") is not None:
-@@ -1137,6 +1163,7 @@
+                 sel_cache[sh] = (rec["selection_hard"], rec["selection_soft"])
+@@ -1137,6 +1167,7 @@
              )
              print(f"  Selection items: {sel_n}")
              baseline_dir = os.path.join(out_root, "selection_eval_baseline")
@@ -178,7 +184,7 @@
              baseline_results = adapter.rollout(sel_env, skill_init, baseline_dir)
              baseline_hard, baseline_soft = compute_score(baseline_results)
              current_score = select_gate_score(
-@@ -1158,6 +1185,8 @@
+@@ -1158,6 +1189,8 @@
                  f"gate[{gate_metric}]={current_score:.4f}"
              )
  
@@ -187,7 +193,7 @@
          # ── Training loop ────────────────────────────────────────────────
          t_loop_start = time.time()
  
-@@ -1166,6 +1195,12 @@
+@@ -1166,6 +1199,14 @@
  
          global_step = 0
          for epoch in range(1, num_epochs + 1):
@@ -195,12 +201,14 @@
 +                global_step = epoch * steps_per_epoch
 +                continue
 +            if int(progress.get("epoch", 0)) != epoch:
++                if selection is not None:
++                    progress["round_start_score"] = current_score
 +                progress.update(epoch=epoch, phase="steps")
 +                progress.pop("epoch_fast_skill", None)
              if dataloader is not None:
                  epoch_batches = dataloader.plan_train_epoch(
                      epoch=epoch,
-@@ -1184,7 +1219,9 @@
+@@ -1184,7 +1225,9 @@
  
              # Step buffer: accumulates per-step context (failure patterns +
              # rejected edits) within this epoch so optimizers see full history.
@@ -211,7 +219,7 @@
              active_meta_skill = (
                  _load_meta_skill_content(out_root, epoch - 1)
                  if cfg.get("use_meta_skill", False)
-@@ -1206,6 +1243,8 @@
+@@ -1206,6 +1249,8 @@
                  if global_step < resume_from:
                      continue
  
@@ -220,7 +228,17 @@
                  step_t0 = time.time()
                  step_dir = os.path.join(out_root, "steps", f"step_{global_step:04d}")
                  os.makedirs(step_dir, exist_ok=True)
-@@ -1354,6 +1393,7 @@
+@@ -1225,6 +1270,9 @@
+                     "timing": {},
+                     "tokens": {},
+                 }
++
++                if selection is not None:
++                    step_rec["set_version"] = progress["selection"]["version"]
+ 
+                 # ── Accumulation: Rollout + Reflect ──────────────────────
+                 all_failure_patches: list[dict] = []
+@@ -1354,6 +1402,7 @@
                      _save_history(out_root, history)
                      _save_skill(out_root, global_step, current_skill)
                      _persist_runtime_state(global_step)
@@ -228,7 +246,7 @@
                      with open(os.path.join(step_dir, "step_record.json"), "w") as f:
                          json.dump(step_rec, f, indent=2, ensure_ascii=False)
                      print("    [skip] no usable patches — skill unchanged")
-@@ -1371,6 +1411,7 @@
+@@ -1371,6 +1420,7 @@
                  with open(os.path.join(step_dir, "merged_patch.json"), "w") as f:
                      json.dump(merged_patch, f, ensure_ascii=False, indent=2)
  
@@ -236,7 +254,7 @@
                  merged_items = get_payload_items(merged_patch, update_mode)
                  n_edits_merged = len(merged_items)
                  step_rec["n_edits_merged"] = n_edits_merged
-@@ -1412,7 +1453,11 @@
+@@ -1412,7 +1462,11 @@
                                  **lr_decision,
                              }, ensure_ascii=False) + "\n")
                      else:
@@ -248,7 +266,7 @@
                      ranked_patch = rank_and_select(
                          current_skill, merged_patch,
                          max_edits=edit_budget,
-@@ -1422,6 +1467,7 @@
+@@ -1422,6 +1476,7 @@
                      with open(os.path.join(step_dir, "ranked_edits.json"), "w") as f:
                          json.dump(ranked_patch, f, ensure_ascii=False, indent=2)
  
@@ -256,7 +274,7 @@
                      ranked_items = get_payload_items(ranked_patch, update_mode)
                      n_edits_ranked = len(ranked_items)
                      step_rec["n_edits_ranked"] = n_edits_ranked
-@@ -1548,6 +1594,7 @@
+@@ -1548,6 +1603,7 @@
                      _save_history(out_root, history)
                      _save_skill(out_root, global_step, current_skill)
                      _persist_runtime_state(global_step)
@@ -264,7 +282,7 @@
                      with open(os.path.join(step_dir, "step_record.json"), "w") as f:
                          json.dump(step_rec, f, indent=2, ensure_ascii=False)
                      print("    [skip] no usable rewrite generated — skill unchanged")
-@@ -1744,6 +1791,7 @@
+@@ -1744,6 +1800,7 @@
                  history.append(step_rec)
                  _save_history(out_root, history)
                  _persist_runtime_state(global_step)
@@ -272,7 +290,7 @@
                  with open(os.path.join(step_dir, "step_record.json"), "w") as f:
                      json.dump(step_rec, f, indent=2, ensure_ascii=False)
  
-@@ -1760,11 +1808,14 @@
+@@ -1760,11 +1817,14 @@
                      f"evaluate={timing.get('evaluate_s',0)}s"
                  )
  
@@ -289,7 +307,7 @@
              if use_slow:
                  slow_dir = os.path.join(out_root, "slow_update", f"epoch_{epoch:02d}")
                  slow_done_path = os.path.join(slow_dir, "slow_result.json")
-@@ -1915,7 +1966,13 @@
+@@ -1915,7 +1975,13 @@
                      # 5. Extract previous slow update guidance for reflection
                      existing_guidance = extract_slow_update_field(current_skill)
  
@@ -304,7 +322,7 @@
                      slow_result = run_slow_update(
                          current_skill,
                          results_prev,
-@@ -1925,8 +1982,9 @@
+@@ -1925,8 +1991,9 @@
                          prev_slow_update_content=existing_guidance,
                          prev_rollout_dir=prev_rollout_dir,
                          curr_rollout_dir=curr_rollout_dir,
@@ -316,7 +334,16 @@
                      slow_time = round(time.time() - t_slow, 1)
  
                      if slow_result and slow_result.get("slow_update_content"):
-@@ -2083,6 +2141,14 @@
+@@ -1939,6 +2006,8 @@
+                         slow_result["time_s"] = slow_time
+                         slow_result["prev_hard"] = prev_hard
+                         slow_result["curr_hard"] = curr_hard
++                        if selection is not None:
++                            slow_result["set_version"] = progress["selection"]["version"]
+                         slow_result["candidate_hash"] = slow_candidate_hash
+                         slow_result["update_origin"] = "slow_update_momentum"
+                         slow_result["update_target"] = (
+@@ -2083,6 +2152,14 @@
                          f"current={current_score:.4f} best={best_score:.4f}"
                      )
  
@@ -331,7 +358,7 @@
              # ── META SKILL (end of epoch, optimizer-side memory) ─────────
              use_meta_skill = cfg.get("use_meta_skill", False)
              if use_meta_skill:
-@@ -2171,12 +2237,19 @@
+@@ -2171,12 +2248,19 @@
                          )
  
                      t_meta_skill = time.time()
@@ -352,18 +379,44 @@
                      meta_skill_time = round(time.time() - t_meta_skill, 1)
  
                      if meta_skill_result and meta_skill_result.get("meta_skill_content"):
-@@ -2195,6 +2268,10 @@
+@@ -2195,6 +2279,20 @@
  
                      with open(meta_skill_done_path, "w") as f:
                          json.dump(meta_skill_result, f, indent=2, ensure_ascii=False)
 +
++            if selection is not None:
++                new_scores = selection.finish_epoch(
++                    progress, epoch, progress["round_start_score"], current_score, current_skill)
++                if new_scores is not None:
++                    sel_cache.clear()
++                    sel_cache[skill_hash(current_skill)] = new_scores
++                    current_score = best_score = new_scores[0]
++                    best_skill, best_step, best_origin = current_skill, global_step, current_origin
++                    with open(os.path.join(out_root, "best_skill.md"), "w") as stream:
++                        stream.write(best_skill)
 +            progress.update(phase="epoch_done", completed_epochs=epoch)
 +            _persist_runtime_state(global_step)
 +            notify("epoch", epoch=epoch, step=global_step, skill=current_skill, validation_accuracy=current_score)
  
          # ── Save best skill ──────────────────────────────────────────────
          with open(os.path.join(out_root, "best_skill.md"), "w") as f:
-@@ -2533,3 +2610,4 @@
+@@ -2490,6 +2588,15 @@
+             "total_wall_time_s": round(total_wall, 1),
+             "token_summary": token_summary,
+         }
++        if selection is not None:
++            rounds = progress["selection"]["rounds"]
++            summary["baseline_selection_hard"] = rounds[0]["start_correct"] / rounds[0]["size"]
++            summary["baseline_set_version"] = 0
++            summary["best_set_version"] = progress["selection"]["version"]
++            for stats, completed in zip(epoch_stats, rounds):
++                score = completed["end_correct"] / completed["size"]
++                stats.update(set_version=completed["version"], current_score_at_epoch_end=score,
++                             best_score_at_epoch_end=score)
+         with open(os.path.join(out_root, "summary.json"), "w") as f:
+             json.dump(summary, f, indent=2, ensure_ascii=False)
+ 
+@@ -2533,3 +2640,4 @@
              )
  
          return summary

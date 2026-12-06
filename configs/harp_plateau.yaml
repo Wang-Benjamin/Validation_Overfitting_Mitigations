@@ -1,0 +1,4 @@
+skillopt_config: skillopt.yaml
+patience: 3
+refresh_fraction: 0.20
+output_dir: results_harp_plateau

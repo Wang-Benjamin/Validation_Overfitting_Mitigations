@@ -518,3 +518,136 @@ def test_pre_recovery_v3_resumes_without_rewriting_settings_or_replaying_complet
     _execute(config, action="extend", additional_epochs=1)
     assert (root / RECOVERY_RECORD).read_bytes() == adoption
     assert (root / "config.json").read_bytes() == original_config
+
+
+def test_plateau_paired_smoke_and_atomic_refresh_resume(world, tmp_path, monkeypatch):
+    from validation_overfitting import harp_plateau as experiment
+    from validation_overfitting.datasets import load_dataset_bundle
+    rows = [dict(year=2020, contest="fixture", number=i, level=i % 2, subject="algebra",
+                 problem=f"fixture {i}", answer="1") for i in range(100)]
+    bundle = load_dataset_bundle("harp", 0, rows_by_split={"raw": rows + [rows[0] | {"number": 101}]},
+                                 plateau_split=True)
+    split = bundle.metadata["partition_ids"]
+    assert [len(split[k]) for k in ("train", "initial_active", "reserve", "test")] == [75, 10, 5, 10]
+    assert len(set().union(*split.values())) == 100
+    monkeypatch.setattr(runner, "load_dataset_bundle", lambda *a, **kw: bundle)
+    config = replace(_config(tmp_path, epochs=13), use_slow_update=False, use_meta_skill=False)
+    args = config, config.models[0], config.datasets[0], 0
+    # Epoch 3 accepts one edit and clears the two preceding stagnant rounds.
+    world.empty_reflect_steps.update(set(range(1, 14)) - {3})
+    fixed = experiment.run(*args, "fixed", tmp_path / "fixed")
+    assert fixed["refresh_count"] == 0
+    original = experiment.SelectionPolicy.finish_epoch
+    def interrupt(self, progress, epoch, *args):
+        scores = original(self, progress, epoch, *args)
+        if scores is not None:
+            raise InjectedInterruption("before refresh checkpoint")
+        return scores
+    root = tmp_path / "dynamic"
+    monkeypatch.setattr(experiment.SelectionPolicy, "finish_epoch", interrupt)
+    before = len(world.rollout_calls)
+    with pytest.raises(InjectedInterruption, match="refresh checkpoint"):
+        experiment.run(*args, "refresh_on_plateau", root)
+    assert all(call["split"] != "test" for call in world.rollout_calls[before:])
+    state = _json(root / "native/runtime_state.json")["progress"]
+    assert state["completed_epochs"] == 5 and state["selection"]["version"] == 0
+    monkeypatch.setattr(experiment.SelectionPolicy, "finish_epoch", original)
+    dynamic = experiment.run(*args, "refresh_on_plateau", root, resume=True)
+    assert [r["epoch"] for r in dynamic["refreshes"]] == [6, 9]
+    assert dynamic["reserve_exhausted"] and dynamic["extra_validation_predictions"] == 20
+    assert [r["counter"] for r in dynamic["rounds"][:3]] == [1, 2, 0]
+    state = _json(root / "native/runtime_state.json")
+    policy = state["progress"]["selection"]
+    assert len(policy["reserve"]) == 1 and len(set(policy["retired"])) == 4
+    assert len(set(policy["active"])) == 10 and not set(policy["retired"]) & set(policy["active"])
+    for refresh in dynamic["refreshes"]:
+        rollouts = _json(root / "native" / f"refresh_{refresh['version']:04d}" / "rollouts.json")
+        ids = {r["example_id"] for r in rollouts}
+        assert set(refresh["incoming"]) <= ids and not ids.intersection(refresh["outgoing"])
+        assert refresh["baseline_correct"] == sum(r["hard"] for r in rollouts)
+    assert dynamic["accepted_updates"] == dynamic["test_ties"] == dynamic["update_denominator"] == 1
+    assert dynamic["skills"][1]["divergence"] == 0.1
+    assert experiment.compare([tmp_path / "fixed", root])["refresh_minus_fixed_test_gain"] == 0
+    uninterrupted = experiment.run(*args, "refresh_on_plateau", tmp_path / "full")
+    assert dynamic == uninterrupted
+
+
+def test_plateau_repeated_candidate_revalidated_after_committed_refresh(world, tmp_path, monkeypatch):
+    from validation_overfitting import harp_plateau as experiment
+    pool = BUNDLE.validation
+    ids = [ex.id for ex in pool]
+    bundle = replace(BUNDLE, metadata={"partition_ids": {"initial_active": ids[:10], "reserve": ids[10:]}})
+    monkeypatch.setattr(runner, "load_dataset_bundle", lambda *args, **kwargs: bundle)
+    fake = adapter.HarpAdapter
+    rollout = fake.rollout
+    def score(self, env, skill, out_dir, **kwargs):
+        rows = rollout(self, env, skill, out_dir, **kwargs)
+        if env.split == "validation":
+            refreshed = any(row["example_id"] not in ids[:10] for row in rows)
+            # Same candidate loses to incumbent on v0 (1 vs 5) and wins on v1 (2 vs 0).
+            correct = (2 if skill else 0) if refreshed else (1 if skill else 5)
+            for i, row in enumerate(rows):
+                row.update(hard=int(i < correct), soft=float(i < correct))
+        elif env.split == "test":
+            for row in rows:
+                row.update(hard=int(not skill), soft=float(not skill))
+        (Path(out_dir) / "rollouts.json").write_text(json.dumps(rows))
+        return rows
+    monkeypatch.setattr(fake, "rollout", score)
+    monkeypatch.setattr(trainer, "apply_patch_with_report", lambda *args: ("Repeated candidate", []))
+    config = replace(_config(tmp_path, epochs=4), use_slow_update=False, use_meta_skill=False)
+    args = config, config.models[0], config.datasets[0], 0, "refresh_on_plateau", tmp_path
+    world.fail_reflect_step = 4
+    with pytest.raises(InjectedInterruption):
+        experiment.run(*args)
+    progress = _json(tmp_path / "native/runtime_state.json")
+    assert progress["progress"]["completed_epochs"] == 3
+    assert progress["progress"]["selection"]["counter"] == 0
+    assert progress["best_score"] == progress["current_score"] == 0
+    assert len(progress["selection_cache"]) == 1
+    summary = experiment.run(*args, resume=True)
+    assert [r["epoch"] for r in summary["refreshes"]] == [3]
+    assert summary["candidate_attempts"] == 4
+    assert summary["accepted_updates"] == summary["test_regressions"] == 1
+    assert summary["skills"][1]["validation_gain"] == 0.2
+    assert summary["skills"][1]["divergence"] == 1.2
+    evaluations = [Path(call["path"]).parent.name for call in world.completed_rollouts
+                   if Path(call["path"]).name == "selection_eval"]
+    assert evaluations == ["step_0001", "step_0004"]
+
+
+def test_prior_fixed_protocol_checkpoint_remains_resumable(world, tmp_path):
+    config = _config(tmp_path, epochs=1)
+    _execute(config)
+    root = _run_dir(config)
+    path = root / "config.json"
+    settings = _json(path)
+    fingerprints = _json(Path(trainer.__file__).with_name("legacy_fingerprints.json"))
+    prior = fingerprints[settings["implementation_sha256"]]
+    settings.update(implementation_sha256=prior["previous_implementation"],
+                    trainer_sha256=prior["previous_trainer"])
+    path.write_text(json.dumps(settings))
+    original = path.read_bytes()
+    assert _execute(config, action="resume")["completed_epochs"] == 1
+    assert path.read_bytes() == original
+
+
+def test_plateau_offline_test_recovers_each_accepted_fast_and_slow_skill(world, tmp_path, monkeypatch):
+    from validation_overfitting import harp_plateau as experiment
+    ids = [ex.id for ex in BUNDLE.validation]
+    bundle = replace(BUNDLE, metadata={"partition_ids": {"initial_active": ids[:40], "reserve": ids[40:]}})
+    monkeypatch.setattr(runner, "load_dataset_bundle", lambda *args, **kwargs: bundle)
+    config = replace(_config(tmp_path, epochs=2), batch_size=2)
+    args = config, config.models[0], config.datasets[0], 0, "fixed", tmp_path
+    world.fail_test_event = "skill_0002"
+    with pytest.raises(InjectedInterruption):
+        experiment.run(*args)
+    assert _json(tmp_path / "native/runtime_state.json")["progress"]["completed_epochs"] == 2
+    assert not (tmp_path / "metrics/plateau_summary.json").exists()
+    summary = experiment.run(*args, resume=True)
+    assert summary["accepted_updates"] == summary["update_denominator"] == summary["test_ties"] == 5
+    assert [s.get("decision") for s in summary["skills"]][1:] == [
+        "steps/step_0001", "steps/step_0002", "steps/step_0003", "steps/step_0004", "slow_update/epoch_02"]
+    assert all(s["validation_gain"] > 0 for s in summary["skills"][1:])
+    tests = [Path(c["path"]).name for c in world.completed_rollouts if c["split"] == "test"]
+    assert tests == [f"skill_{i:04d}" for i in range(6)]

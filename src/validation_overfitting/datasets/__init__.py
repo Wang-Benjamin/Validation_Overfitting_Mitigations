@@ -13,18 +13,20 @@ from typing import Any, Mapping
 
 from .base import Dataset, DatasetBundle, Example
 from .harp import HarpDataset
+from .livemath import LiveMathDataset
 from .math import MathDataset
 from .splits import _assert_disjoint
 
 
 REGISTRY: dict[str, Dataset] = {
-    dataset.name: dataset for dataset in (HarpDataset(), MathDataset())
+    dataset.name: dataset for dataset in (HarpDataset(), MathDataset(), LiveMathDataset())
 }
 
 # Accepted spellings after lowercasing and removing non-alphanumerics.
 ALIASES = {
     "harp": "harp",
     "math": "math",
+    "livemath": "livemath",
 }
 
 

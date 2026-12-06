@@ -24,12 +24,19 @@ if [ -z "${VLLM_PREFIX:-}" ]; then
     VLLM_PREFIX="$HOME/.conda/envs/$VLLM_ENV"
   elif [ -x "$CONDA_HOME/envs/$VLLM_ENV/bin/python" ]; then
     VLLM_PREFIX="$CONDA_HOME/envs/$VLLM_ENV"
+  elif command -v vllm >/dev/null 2>&1; then
+    VLLM_PREFIX="$(dirname "$(dirname "$(command -v vllm)")")"
+  elif [ -x "$HOME/envs/vllm-llama/bin/vllm" ]; then
+    VLLM_PREFIX="$HOME/envs/vllm-llama"
   else
     VLLM_PREFIX="$HOME/.conda/envs/$VLLM_ENV"
   fi
 fi
 VO_VENV="${VO_VENV:-$HOME/envs/vo}"               # experiment code (validation-overfitting)
-TMUX_BIN="$CONDA_HOME/bin/tmux"
+TMUX_BIN="${TMUX_BIN:-$CONDA_HOME/bin/tmux}"
+if ! command -v "$TMUX_BIN" >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1; then
+  TMUX_BIN="$(command -v tmux)"
+fi
 
 load_conda() {
   # shellcheck disable=SC1091

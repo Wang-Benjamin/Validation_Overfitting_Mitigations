@@ -531,3 +531,162 @@ comparisons with v6 measure their combined effect. Error-aware recovery is an
 additional versioned experimental condition, including any continuation point.
 New SkillOpt raw results and local logs are ignored by
 git. Back them up separately, and avoid switching code branches while training.
+
+## LiveMathematicianBench + Qwen3-4B paired pilot
+
+The experiment reads all eight monthly JSON files in HF revision
+`6f53c5ff7227633ea954b2847cd590314d582047` (November 2025 through June 2026).
+Each file is SHA-256 validated, including cache hits. Question IDs use month and
+row number. Seeded shuffling assigns A–E to the official correct choice and four
+distractors. The target receives the official question and choices prompt plus
+the retained skill. Hard accuracy divides correct answers by all questions.
+The extractor tries the first escaped boxed letter, plain boxed letter, “answer
+is”, “Answer”, then a trailing letter, in that order. Every rollout saves the raw
+conversation, finish reason, extracted letter and score. Correct, parsed-wrong
+and unparsed counts sum to the number of questions. Length truncation is counted
+independently, including when a letter can still be extracted. [Dataset snapshot](https://huggingface.co/datasets/LiveMathematicianBench/LiveMathematicianBench/tree/6f53c5ff7227633ea954b2847cd590314d582047)
+and [official evaluator](https://github.com/LinyangHe/LiveMathematicianBench/blob/524d8fdc5a987c9d43948ccdbd7d76ba03fbd970/pipeline/scripts/test_qa_accuracy.py).
+
+| Seed 0 partition | Train | Initial active | Reserve | Held-out test |
+|---|---:|---:|---:|---:|
+| Full questions | 456 | 61 | 30 | 61 |
+| Full proportion | 75.00% | 10.03% | 4.93% | 10.03% |
+| Pilot pool | 456 | 10 | 5 | 61 |
+
+The splitter keeps each canonical arXiv paper ID together. This revision has
+608 questions from 608 distinct papers. Both arms verify the same immutable
+manifest in `pilots/livemath/qwen/seed_0/shared_manifest.json`, including paper
+IDs, full partitions and pilot IDs. Each starts with an empty skill and runs
+six epochs, one fast update per epoch, with the same four training examples
+per epoch across arms. Slow/meta updates are disabled for this pilot. The
+target and optimizer use frozen Qwen3-4B via the repository's `qwen` entry,
+with thinking disabled, 4096 completion tokens each and temperatures 0 and 0.7.
+
+After three complete epochs without an increase in the incumbent's number
+correct on the same active set, the refresh arm retires two questions and
+draws two previously unused ones. It scores the incumbent on all ten current
+questions and resets the gate and selection cache to this incumbent. The
+runtime checkpoint includes the set version, IDs, counter and scores. A
+five-question reserve supports two complete replacements. After an arm
+finishes evolution, offline evaluation scores the initial skill and each
+accepted update on the same 61 held-out questions.
+
+### NCSA Terminal commands
+
+From the checkout on the GPU node, launch the repository's non-thinking Qwen
+server with its pinned checkpoint and Qwen template. If tmux is unavailable,
+the script serves in the foreground. Keep that terminal open and run the client
+in a second terminal on the same node. For a fully cached checkpoint, prefix
+the launch with `HF_HUB_OFFLINE=1` to use local files.
+
+```bash
+cd ~/Validation_Overfitting_Mitigations
+QWEN_MODEL=Qwen/Qwen3-4B QWEN_REVISION=1cfa9a7208912126459214e8b04321603b3df60c \
+  bash scripts/server/02_start_vllm.sh
+```
+
+For a node with vLLM in an activated environment, this equivalent foreground
+command can run in a separate terminal.
+
+```bash
+cd ~/Validation_Overfitting_Mitigations
+vllm serve Qwen/Qwen3-4B --revision 1cfa9a7208912126459214e8b04321603b3df60c \
+  --port 8000 --api-key local --max-model-len 32768 --gpu-memory-utilization 0.90 \
+  --chat-template configs/templates/qwen3_no_think.jinja
+```
+
+Run the client on the same node using the environment with the pinned SkillOpt
+dependency. Preflight scores 20 distinct training questions under the initial
+skill. It uses only questions from that sample for a separate one-round optimizer
+probe. Its report includes target and optimizer model IDs from actual requests
+and responses, accuracy, extraction rate, truncations, representative raw
+answers, and whether the patch produced a changed skill. Pilot commands require
+a passing preflight with matching settings.
+
+```bash
+cd ~/Validation_Overfitting_Mitigations
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+export QWEN_API_BASE=http://localhost:8000/v1 OPENAI_API_KEY=local
+pilot() { ~/envs/vo/bin/python -m validation_overfitting.livemath_plateau "$@" --model qwen --seed 0; }
+
+pilot prepare
+pilot preflight
+pilot run --arm fixed
+pilot run --arm refresh_on_plateau
+pilot compare
+
+# After interruption, resume the affected arm, then regenerate the comparison
+pilot resume --arm refresh_on_plateau
+pilot resume --arm fixed
+pilot compare
+```
+
+Inspect `preflight/probe.json`, each arm's `metrics/plateau_summary.json` and
+`comparison.json` under `pilots/livemath/qwen/seed_0/`. The comparison reports
+initial/final test accuracy, gain, accepted updates, regressions, ties, their
+combined count and accepted-update denominator, refresh epochs, and additional
+validation predictions. A zero denominator means there were no accepted updates
+to compare. A run without a refresh records an empty refresh list. This single
+seed checks the procedure.
+
+Local verification covered all 608 official prompts and labels, the paired
+fake-endpoint pilot and crashes on both sides of the refresh checkpoint.
+
+On the pinned official questions, the local deterministic fake target scored
+13/61 before and after six rounds in each arm. Each arm accepted zero updates
+(regressed or tied among accepted updates, 0/0). Fixed incurred zero refresh
+predictions. Refresh triggered after rounds 3 and 6, adding 20 incumbent
+predictions. The fake comparison is under
+`pilots/livemath_fake_official/qwen/seed_0/comparison.json`.
+
+Implementation lives in `datasets/livemath.py` (source, grouping and grading),
+`livemath_plateau.py` (CLI, preflight and diagnostics), and `harp_plateau.py`
+(shared policy and offline reporting) under `src/validation_overfitting/`.
+The trainer hooks, provenance patch, legacy compatibility records, HARP split
+support and regression tests reuse the local HARP implementation from
+`backup/skillopt-local`. The full pytest run passed 451 tests and skipped
+nine optional PyArrow/native decoder tests. The final focused run passed
+all six plateau and legacy-checkpoint tests.
+
+
+### LiveMathematicianBench pilot results (Qwen3-4B, seed 0)
+
+Both arms completed six rounds and evaluated six candidates each. Their split manifests were byte-for-byte identical, and the initial skill produced the same per-question correctness outcomes on all 61 held-out test questions in both arms. In preflight, both the target and the optimizer reported `Qwen/Qwen3-4B` in requests and responses. The model answered 4 of 20 training questions correctly (20%) and missed 16. The answer extraction rate was 100%, with zero unparsed or truncated responses. The optimizer generated a candidate edit that was applied successfully. [Preflight and raw output examples](pilots/livemath/qwen/seed_0/preflight/probe.json)
+
+| Arm | Initial test accuracy | Final test accuracy | Test gain | Accepted / attempted | Test regressions / ties (denominator is accepted updates) | Refresh timing | Extra validation evaluations |
+|---|---:|---:|---:|---:|---|---|---:|
+| fixed | 14/61 (22.95%) | 14/61 (22.95%) | 0 percentage points | 0/6 | 0 / 0 (denominator 0, rate undefined) | None | 0 |
+| refresh_on_plateau | 14/61 (22.95%) | 15/61 (24.59%) | +1.64 percentage points | 1/6 | 0 / 0 (denominator 1) | After round 3 | 10 |
+
+**Why the decisions differed in round 6.** The incumbent scored 3/10 in both arms for the first three rounds. After round 3, the refresh arm removed `202603/77` and `202512/42` and added `202605/36` and `202602/13`. The same incumbent scored 2/10 on the refreshed active set. The candidates in rounds 4 and 5 tied that score. Both arms generated identical candidate skill text in round 6. Relative to their respective incumbents, the candidates went from incorrect to correct on retained question `202606/4` and from correct to incorrect on `202603/64`. The refresh arm also went from incorrect to correct on the newly added question `202605/36`. The fixed arm rejected the candidate because it tied at 3/10. The refresh arm accepted it because it improved from 2/10 to 3/10. [Paired results](pilots/livemath/qwen/seed_0/comparison.json)
+
+**The refresh arm gained one correct answer on the held-out test.** Comparing the initial and final skills question by question, four answers went from incorrect to correct, three went from correct to incorrect, and 54 retained the same outcome. All 61 answers were parsed in both evaluations, with zero truncations. The round 6 update gained 10 percentage points on validation and 1.64 percentage points on test. Each correct answer on the 10-question active set accounts for 10 percentage points. [Initial test results by question](pilots/livemath/qwen/seed_0/refresh_on_plateau/test/skill_0000/rollouts.json) · [Final test results by question](pilots/livemath/qwen/seed_0/refresh_on_plateau/test/skill_0001/rollouts.json)
+
+**Scope of the result.** Before any refresh, the two arms evaluated identical candidate text on the same active set in round 2. The correctness outcome for `202606/4` differed, giving candidate scores of 2/10 and 3/10. Both arms rejected the candidate. The records show variation between the evaluations, and its cause remains unknown. This single-seed pilot recorded one refresh and one accepted update, which is insufficient to infer that refreshing reduces overfitting.
+
+### HARP paired 12-epoch pilot
+
+Use the same Qwen endpoint and frozen non-thinking configuration as the LiveMath pilot.
+Each arm draws four training examples per epoch from the HARP training partition.
+Seed 0 selects the same ten active questions, ten reserve questions and 61 held-out
+test questions for both arms. A refresh replaces two questions after three stagnant
+epochs. Test scoring begins after evolution and covers the initial skill and each
+accepted skill.
+
+```bash
+cd ~/Validation_Overfitting_Mitigations
+export PYTHONPATH="$PWD/src" HF_HUB_OFFLINE=1
+harp() { ~/envs/vo/bin/python -m validation_overfitting.harp_pilot "$@"; }
+harp run --arm fixed
+harp run --arm refresh_on_plateau
+harp compare
+```
+
+After an interruption, use `harp resume --arm fixed` or
+`harp resume --arm refresh_on_plateau`. Each arm writes its completed epochs
+to `pilots/harp_12epoch/qwen/seed_0/<arm>/metrics/epochs.csv`. The file includes
+training accuracy, candidate accuracy, the incumbent's validation counts before
+and after each decision, refresh IDs, and the incumbent's score on the refreshed
+set. Test accuracy is filled in after evolution. Rejected updates carry forward
+the last retained skill's test accuracy. The compare command produces a combined
+`epochs.csv` and `comparison.json` in the seed directory.

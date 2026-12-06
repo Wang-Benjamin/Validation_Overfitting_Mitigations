@@ -19,6 +19,18 @@ _RECOVERY_V2_SHA256 = "f0d87863835039466fbc063f1b5b6a87313e9696ea6e526e75b040350
 _RECOVERY_V2 = "error_aware_regeneration_v2_json_diagnostics"
 
 
+def _legacy_settings(existing, settings):
+    """Recognize audited opt-in-only source changes for an existing legacy run."""
+    if existing.get("trainer_sha256") == settings["trainer_sha256"]:
+        return settings
+    table = Path(__file__).with_name("_vendor") / "legacy_fingerprints.json"
+    transition = json.loads(table.read_text()).get(settings["implementation_sha256"])
+    if transition and existing.get("trainer_sha256") == transition["previous_trainer"]:
+        return {**settings, "trainer_sha256": transition["previous_trainer"],
+                "implementation_sha256": transition["previous_implementation"]}
+    return settings
+
+
 def _validate_adoption(saved: dict, expected: dict, run_dir: Path) -> None:
     positions = ("adopted_after_step", "adopted_after_epoch")
     if (not isinstance(saved, dict) or set(saved) != set(expected) | set(positions)
@@ -97,6 +109,7 @@ def check_run_settings(run_dir: Path, settings: dict) -> None:
             raise ValueError(f"Existing SkillOpt artifacts lack settings: {run_dir}; use a fresh output root")
         return
     existing = json.loads(path.read_text(encoding="utf-8"))
+    settings = _legacy_settings(existing, settings)
     if existing.get("protocol") != settings["protocol"]:
         raise ValueError(
             f"SkillOpt protocol {existing.get('protocol')!r} cannot be upgraded in place to "
@@ -121,6 +134,9 @@ def prepare_run(run_dir: Path, settings: dict):
     path = run_dir / "config.json"
     if path.exists():
         existing = json.loads(path.read_text())
+        settings = _legacy_settings(existing, settings)
+        if existing == settings:
+            return
         adoption = _recovery_adoption(run_dir, existing, settings)
         if adoption is not None:
             record = run_dir / RECOVERY_RECORD
