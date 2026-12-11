@@ -8,7 +8,7 @@ import pytest
 
 from validation_overfitting.skillopt.backend import CachedBackend, resolve_model_config
 from validation_overfitting.skillopt.context import ContextBudgetError, OptimizerResponseError
-from validation_overfitting.skillopt.recovery import OPTIMIZER_RECOVERY_VERSION, RECOVERY_MARKER
+from validation_overfitting.skillopt.recovery import ANALYST_LENGTH_RETRY_VERSION, OPTIMIZER_RECOVERY_VERSION, RECOVERY_MARKER
 
 
 class Counter:
@@ -156,6 +156,31 @@ def test_resume_retries_after_invalid_output_with_new_deterministic_seed(tmp_pat
     assert len(list((tmp_path / "calls" / "invalid").rglob("*.json"))) == 2
     assert RECOVERY_MARKER in restarted_calls[0]["messages"][0]["content"]
     assert "malformed" in restarted_calls[0]["messages"][0]["content"]
+
+
+def test_resume_retries_truncated_local_analyst_with_repetition_penalty(tmp_path):
+    content = '{"patch":{"edits":[{"op":"append","content":"' + 'repeat the same guidance ' * 300
+    failed, failed_calls = backend(tmp_path, content=content, finish_reason="length", api_retries=0)
+    with pytest.raises(OptimizerResponseError, match="finish_reason='length'"):
+        call(failed)
+    archived = next((tmp_path / "calls" / "invalid").rglob("*.json"))
+    original_archive = archived.read_bytes()
+    resumed, calls = backend(tmp_path)
+    result = call(resumed)
+    assert json.loads(result[0]) == {"patch": {"edits": []}}
+    assert len(calls) == 1 and calls[0]["max_tokens"] == failed_calls[0]["max_tokens"]
+    assert "repetition_penalty" not in failed_calls[0]["extra_body"]
+    assert calls[0]["extra_body"]["repetition_penalty"] == 1.15
+    assert "grammar" in calls[0]["extra_body"]["structured_outputs"]
+    assert "hit the token limit" in calls[0]["messages"][0]["content"]
+    assert '"previous_response_excerpt"' not in calls[0]["messages"][0]["content"]
+    assert calls[0]["messages"][-1] == failed_calls[0]["messages"][-1]
+    assert archived.read_bytes() == original_archive
+    record = json.loads(next((tmp_path / "calls").glob("??/*.json")).read_text())
+    assert record["optimizer_analyst_length_retry_version"] == ANALYST_LENGTH_RETRY_VERSION
+    assert record["correction_of_attempt"] == 0
+    assert record["cache_key"] == archived.parent.name
+    assert call(resumed) == result and len(calls) == 1
 
 
 def test_legacy_invalid_reusable_cache_is_archived_and_retried(tmp_path):

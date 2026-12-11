@@ -21,7 +21,10 @@ from typing import Any, Iterator
 
 from ..utils.io import _atomic_write, _json_bytes
 from .context import ChatTokenCounter, ContextBudgetError, OptimizerResponseError, ensure_budget
-from .recovery import OPTIMIZER_RECOVERY_VERSION, correction_messages
+from .recovery import (
+    ANALYST_LENGTH_RETRY_VERSION, ANALYST_REPETITION_PENALTY, OPTIMIZER_RECOVERY_VERSION,
+    correction_messages, uses_analyst_length_retry,
+)
 from .structured import GRAMMAR_VERSION, constrained_extra_body
 from .text_integrity import OptimizerJSONError, parse_optimizer_json, prepare_optimizer_messages, validate_generated_text
 
@@ -173,11 +176,13 @@ class CachedBackend:
                 self._errors.append(exc)
             raise
 
-    def _correction_request(self, request: dict, invalid: dict, *, tools: Any = None) -> tuple[dict, int]:
+    def _correction_request(self, request: dict, invalid: dict, *, tools: Any = None,
+                            concise_analyst: bool = False) -> tuple[dict, int]:
         """Fit feedback without dropping original evidence or overflowing context."""
         cap_key = "max_completion_tokens" if "max_completion_tokens" in request else "max_tokens"
-        for detail_chars in (768, 256, 0):
-            messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars)
+        for detail_chars in ((0,) if concise_analyst else (768, 256, 0)):
+            messages = correction_messages(request["messages"], invalid, detail_chars=detail_chars,
+                                           concise_analyst=concise_analyst)
             try:
                 tokens = self.ensure_budget(messages, request[cap_key], tools=tools)
             except ContextBudgetError:
@@ -294,12 +299,19 @@ class CachedBackend:
                     previous_invalid = json.loads((invalid_dir / f"{attempt_index - 1:06d}.json").read_text())
                 for response_attempt in range(invalid_budget):
                     actual_request = dict(request)
+                    concise_analyst = False
                     if previous_invalid is not None:
-                        actual_request, prompt_tokens = self._correction_request(request, previous_invalid, tools=tools)
+                        concise_analyst = (stage == "analyst" and previous_invalid.get("finish_reason") == "length"
+                                           and uses_analyst_length_retry(str(request["model"]), external))
+                        actual_request, prompt_tokens = self._correction_request(
+                            request, previous_invalid, tools=tools, concise_analyst=concise_analyst,
+                        )
                         if not external:
                             # vLLM grammar decoding; hosted optimizers are retried
                             # with the same error feedback, unconstrained.
                             actual_request["extra_body"] = constrained_extra_body(actual_request.get("extra_body"))
+                            if concise_analyst:
+                                actual_request["extra_body"]["repetition_penalty"] = ANALYST_REPETITION_PENALTY
                         print(f"  [optimizer recovery] {self.operation_identity}/{stage}: "
                               f"correcting invalid attempt {previous_invalid['optimizer_attempt']} "
                               f"(response {response_attempt + 1}/{invalid_budget})", flush=True)
@@ -328,6 +340,8 @@ class CachedBackend:
                                       "finish_reason": choices[0].get("finish_reason") if choices else None}
                             if role == "optimizer":
                                 record["optimizer_recovery_version"] = OPTIMIZER_RECOVERY_VERSION
+                                if concise_analyst:
+                                    record["optimizer_analyst_length_retry_version"] = ANALYST_LENGTH_RETRY_VERSION
                                 record["correction_of_attempt"] = (
                                     previous_invalid["optimizer_attempt"] if previous_invalid is not None else None)
                                 record["completion_budget_reduced"] = actual_request.get(

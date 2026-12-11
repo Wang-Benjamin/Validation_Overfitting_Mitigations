@@ -16,6 +16,7 @@ from __future__ import annotations
 # Locally patched from Microsoft SkillOpt; provenance and patch scope: UPSTREAM.md.
 from ..compat import atomic_json, atomic_text, save_runtime_snapshot
 from ..longitudinal import fit_longitudinal_pairs
+from ..partitions import partition_for_epoch, selection_cache_key
 
 import glob
 import json
@@ -731,6 +732,7 @@ class ReflACTTrainer:
         # ── Adapter setup (one-time init) ────────────────────────────
         adapter.setup(cfg)
         dataloader = adapter.get_dataloader()
+        active_partition = None
 
         def _build_train_env(batch: BatchSpec):
             env_manager = adapter.build_env_from_batch(batch, out_root=out_root)
@@ -752,6 +754,8 @@ class ReflACTTrainer:
                 split=split,
                 seed=seed,
                 out_root=out_root,
+                **({"validation_partition": active_partition}
+                   if active_partition is not None and split == "valid_seen" else {}),
             )
             env_manager = adapter.build_env_from_batch(batch, out_root=out_root)
             return env_manager, batch.batch_size
@@ -1078,6 +1082,10 @@ class ReflACTTrainer:
             current_skill = inject_empty_appendix_field(current_skill)
 
         step_buffer: list[dict] = []
+        if cfg.get("validation_partitions", 1) > 1:
+            active_partition = progress.setdefault("validation_partition", 1)
+        rotates_partitions = active_partition is not None and cfg.get("validation_partition_schedule") == "per_epoch"
+        baseline_key = selection_cache_key(skill_hash(skill_init), 1 if active_partition is not None else None)
 
         def _persist_runtime_state(last_completed_step: int) -> None:
             _save_runtime_state(
@@ -1105,7 +1113,9 @@ class ReflACTTrainer:
         for rec in history:
             sh = rec.get("candidate_hash", "")
             if sh and rec.get("selection_hard") is not None:
-                sel_cache[sh] = (rec["selection_hard"], rec["selection_soft"])
+                key = selection_cache_key(sh, rec.get("validation_partition"),
+                                          epoch=rec["epoch"] if rotates_partitions else None)
+                sel_cache[key] = (rec["selection_hard"], rec["selection_soft"])
 
         # ── Baseline evaluation on selection set ─────────────────────────
         # `use_gate=False` keeps validation running (selection rollout +
@@ -1174,8 +1184,7 @@ class ReflACTTrainer:
                 leading_words=leading_words,
             )
             best_score = current_score
-            sh = skill_hash(skill_init)
-            sel_cache[sh] = (baseline_hard, baseline_soft)
+            sel_cache[baseline_key] = (baseline_hard, baseline_soft)
             current_origin = "initial_skill"
             best_origin = "initial_skill"
             _persist_runtime_state(0)
@@ -1185,7 +1194,8 @@ class ReflACTTrainer:
                 f"gate[{gate_metric}]={current_score:.4f}"
             )
 
-        notify("baseline", skill=skill_init, validation_accuracy=current_score)
+        notify("baseline", skill=skill_init,
+               validation_accuracy=sel_cache[baseline_key][0] if active_partition is not None else current_score)
 
         # ── Training loop ────────────────────────────────────────────────
         t_loop_start = time.time()
@@ -1201,6 +1211,24 @@ class ReflACTTrainer:
             if int(progress.get("epoch", 0)) != epoch:
                 progress.update(epoch=epoch, phase="steps")
                 progress.pop("epoch_fast_skill", None)
+            rebaseline_evaluations = 0
+            cache_epoch = epoch if rotates_partitions else None
+            epoch_partition = partition_for_epoch(epoch, cfg["validation_partitions"]) if rotates_partitions else active_partition
+            if epoch_partition != active_partition:
+                active_partition = progress["validation_partition"] = epoch_partition
+                sel_env, rebaseline_evaluations = _build_eval_env("valid_seen", cfg["sel_env_num"], seed)
+                prefix = f"epoch_{epoch:04d}"
+                notify("stage", name=f"{prefix}/validation_incumbent")
+                incumbent_dir = os.path.join(out_root, "selection_partitions", prefix, "incumbent")
+                hard, soft = compute_score(adapter.rollout(sel_env, best_skill, incumbent_dir))
+                sel_cache[selection_cache_key(skill_hash(best_skill), active_partition, epoch=cache_epoch)] = (hard, soft)
+                # The retained skill is the gate's reference, even if an
+                # ungated slow update changed the skill used to train.
+                current_score = best_score = select_gate_score(
+                    hard, soft, gate_metric, gate_mixed_weight, skill_content=best_skill,
+                    use_semantic_density=use_semantic_density,
+                    semantic_density_weight=semantic_density_weight, leading_words=leading_words,
+                )
             if dataloader is not None:
                 epoch_batches = dataloader.plan_train_epoch(
                     epoch=epoch,
@@ -1264,6 +1292,10 @@ class ReflACTTrainer:
                     "timing": {},
                     "tokens": {},
                 }
+                if active_partition is not None:
+                    step_rec.update(validation_partition=active_partition,
+                                    validation_incumbent_score=current_score,
+                                    validation_rebaseline_evaluations=rebaseline_evaluations if step_in_epoch == 0 else 0)
 
                 # ── Accumulation: Rollout + Reflect ──────────────────────
                 all_failure_patches: list[dict] = []
@@ -1606,8 +1638,9 @@ class ReflACTTrainer:
 
                 # ⑥ EVALUATE ───────────────────────────────────────────────
                 t_phase = time.time()
-                if cand_hash in sel_cache:
-                    cand_hard, cand_soft = sel_cache[cand_hash]
+                cand_key = selection_cache_key(cand_hash, active_partition, epoch=cache_epoch)
+                if cand_key in sel_cache:
+                    cand_hard, cand_soft = sel_cache[cand_key]
                     print(
                         f"    [6/6 EVALUATE] "
                         f"cache hit {cand_hash}: hard={cand_hard:.4f}"
@@ -1622,7 +1655,7 @@ class ReflACTTrainer:
                     sel_eval_dir = os.path.join(step_dir, "selection_eval")
                     sel_results = adapter.rollout(sel_env, candidate_skill, sel_eval_dir)
                     cand_hard, cand_soft = compute_score(sel_results)
-                    sel_cache[cand_hash] = (cand_hard, cand_soft)
+                    sel_cache[cand_key] = (cand_hard, cand_soft)
 
                 step_rec["selection_hard"] = cand_hard
                 step_rec["selection_soft"] = cand_soft
@@ -1998,6 +2031,9 @@ class ReflACTTrainer:
                         slow_result["prev_hard"] = prev_hard
                         slow_result["curr_hard"] = curr_hard
                         slow_result["candidate_hash"] = slow_candidate_hash
+                        if active_partition is not None:
+                            slow_result.update(validation_partition=active_partition,
+                                               validation_incumbent_score=current_score)
                         slow_result["update_origin"] = "slow_update_momentum"
                         slow_result["update_target"] = (
                             "Address longitudinal regressions and persistent failures "
@@ -2011,10 +2047,9 @@ class ReflACTTrainer:
                             # Evaluate the slow-update candidate on the
                             # selection set and accept/reject via the same
                             # validation gate used for step-level updates.
-                            if slow_candidate_hash in sel_cache:
-                                slow_sel_hard, slow_sel_soft = sel_cache[
-                                    slow_candidate_hash
-                                ]
+                            slow_key = selection_cache_key(slow_candidate_hash, active_partition, epoch=cache_epoch)
+                            if slow_key in sel_cache:
+                                slow_sel_hard, slow_sel_soft = sel_cache[slow_key]
                                 print(
                                     f"    [slow gate] cache hit: "
                                     f"hard={slow_sel_hard:.4f}"
@@ -2035,9 +2070,7 @@ class ReflACTTrainer:
                                 slow_sel_hard, slow_sel_soft = compute_score(
                                     slow_eval_results
                                 )
-                                sel_cache[slow_candidate_hash] = (
-                                    slow_sel_hard, slow_sel_soft,
-                                )
+                                sel_cache[slow_key] = (slow_sel_hard, slow_sel_soft)
 
                             slow_gate = evaluate_gate(
                                 candidate_skill=slow_candidate,
@@ -2107,8 +2140,8 @@ class ReflACTTrainer:
                             )
                             # Update caches so downstream steps use the
                             # slow-update-injected skill for hashing.
-                            slow_candidate_hash = skill_hash(current_skill)
-                            sel_cache[slow_candidate_hash] = (current_score, 0.0)
+                            if active_partition is None:
+                                sel_cache[skill_hash(current_skill)] = (current_score, 0.0)
 
                             slow_result["action"] = "force_accept"
                             current_origin = f"slow_update_epoch_{epoch:02d}"
@@ -2535,7 +2568,7 @@ class ReflACTTrainer:
             "version": "skillopt-0.1.0",
             "config": _redact_cfg(cfg),
             "baseline_selection_hard": sel_cache.get(
-                skill_hash(skill_init), (None, None),
+                baseline_key, (None, None),
             )[0],
             "best_selection_hard": best_score,
             "final_selection_hard": final_selection_hard,

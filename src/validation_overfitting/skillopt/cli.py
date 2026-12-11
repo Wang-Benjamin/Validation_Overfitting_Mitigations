@@ -15,6 +15,7 @@ _OVERRIDES = (
     "optimizer_temperature", "solver_max_tokens", "optimizer_max_tokens", "learning_rate",
     "min_learning_rate", "lr_scheduler", "slow_update_samples", "use_slow_update",
     "use_meta_skill", "output_dir",
+    "validation_partitions", "validation_partition_schedule",
 )
 
 
@@ -49,6 +50,7 @@ def _configured_command(args: argparse.Namespace) -> int:
             epochs=getattr(args, "epochs", None),
             additional_epochs=getattr(args, "additional_epochs", None),
             plot=not args.no_plots, preflight=not args.skip_preflight,
+            **({"reuse_validation_partitions": True} if getattr(args, "reuse_validation_partitions", False) else {}),
         )
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
@@ -84,6 +86,10 @@ def _add_overrides(parser: argparse.ArgumentParser) -> None:
     ):
         parser.add_argument(f"--{flag}", type=_positive, default=None)
     parser.add_argument("--train-sampling", choices=("per_epoch", "fixed"), default=None)
+    parser.add_argument("--validation-partitions", type=_positive, default=None,
+                        help="Split the selected HARP or MATH validation pool into this many disjoint partitions")
+    parser.add_argument("--validation-partition-schedule", choices=("fixed", "per_epoch"), default=None,
+                        help="Reuse the first partition or use a fresh partition each epoch")
     parser.add_argument("--solver-temperature", type=float, default=None)
     parser.add_argument("--optimizer-temperature", type=float, default=None)
     parser.add_argument("--lr-scheduler", choices=("cosine", "constant"), default=None)
@@ -113,6 +119,8 @@ def add_skillopt_parser(commands: Any) -> None:
             command.add_argument("--epochs", type=_positive, default=None, help="Initial epoch count; overrides YAML for new runs")
         if name == "extend":
             command.add_argument("--additional-epochs", type=_positive, required=True, help="Epochs to add to each completed run's saved target")
+            command.add_argument("--reuse-validation-partitions", action="store_true",
+                                 help="Cycle through the same validation partitions after their first use")
         if name in ("run", "resume", "extend"):
             command.add_argument("--no-plots", action="store_true", help="Skip live plots; regenerate later")
             command.add_argument("--skip-preflight", action="store_true", help="Explicitly skip endpoint checks for offline smoke/testing")

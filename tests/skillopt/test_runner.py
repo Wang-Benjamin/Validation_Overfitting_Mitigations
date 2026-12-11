@@ -44,7 +44,7 @@ def world(monkeypatch):
     state = SimpleNamespace(
         rollout_calls=[], completed_rollouts=[], reflections=[], slow_calls=[], meta_calls=[],
         fail_reflect_step=None, fail_test_event=None, zero_validation=False, preflights=0,
-        empty_reflect_steps=set(), test_correct=0,
+        empty_reflect_steps=set(), test_correct=0, validation_correct=None, repeat_edit=False,
     )
 
     class FakeBackend:
@@ -68,7 +68,8 @@ def world(monkeypatch):
     class FakeAdapter(adapter.HarpAdapter):
         def rollout(self, environment, skill_content, out_dir, **kwargs):
             root = Path(out_dir)
-            record = {"path": str(root), "split": environment.split, "skill": skill_content}
+            record = {"path": str(root), "split": environment.split, "skill": skill_content,
+                      "ids": [item["example_id"] for item in environment]}
             state.rollout_calls.append(record)
             if environment.split == "test" and root.name == state.fail_test_event:
                 state.fail_test_event = None
@@ -81,6 +82,8 @@ def world(monkeypatch):
                        + (int(slow.group(1)) if slow else 0))
             if environment.split != "validation" or state.zero_validation:
                 correct = 0
+            if environment.split == "validation" and state.validation_correct is not None:
+                correct = state.validation_correct(record)
             if environment.split == "test":
                 correct = state.test_correct
             results = [
@@ -106,7 +109,7 @@ def world(monkeypatch):
             if step in state.empty_reflect_steps:
                 return []
             return [{"source_type": "failure", "batch_size": len(results), "patch": {
-                "edits": [{"op": "append", "content": f"FAST_STEP_{step:04d}"}],
+                "edits": [{"op": "append", "content": f"FAST_STEP_{1 if state.repeat_edit else step:04d}"}],
             }}]
 
     def merge(skill, failures, successes, **kwargs):
@@ -164,6 +167,137 @@ def _history(config):
 def _canonical_history(config):
     return [{key: value for key, value in row.items() if key not in {"timing", "wall_time_s", "tokens"}}
             for row in _history(config)]
+
+
+def test_partition_rotation_rebaselines_and_scores_repeated_candidate_on_new_items(world, tmp_path):
+    config = _config(tmp_path, epochs=2, validation_partitions=4,
+                     validation_partition_schedule="per_epoch", use_slow_update=False, use_meta_skill=False)
+    run_dir = _run_dir(config)
+    world.repeat_edit = True
+
+    def validation_correct(record):
+        second_partition = "epoch_0002" in record["path"] or "step_0002" in record["path"]
+        candidate = "FAST_STEP" in record["skill"]
+        return (3 if candidate else 2) if second_partition else (7 if candidate else 8)
+
+    world.validation_correct = validation_correct
+    assert _execute(config, epochs=1)["final_validation_accuracy"] == 8 / 16
+    original_plan = (run_dir / "training_plan.json").read_bytes()
+    with pytest.raises(ValueError, match="fresh partition"):
+        _execute(config, action="extend", additional_epochs=4)
+    assert (run_dir / "training_plan.json").read_bytes() == original_plan
+
+    world.fail_reflect_step = 2
+    with pytest.raises(InjectedInterruption, match="reflection"):
+        _execute(config, action="extend", additional_epochs=1)
+    world.fail_test_event = "epoch_0002"
+    with pytest.raises(InjectedInterruption, match="full-test"):
+        _execute(config, action="resume")
+    calls_before_resume = Counter(record["split"] for record in world.rollout_calls)
+    summary = _execute(config, action="resume")
+    assert Counter(record["split"] for record in world.rollout_calls)["validation"] == calls_before_resume["validation"]
+    assert summary["status"] == "complete"
+    assert summary["target_epochs"] == summary["final_validation_partition"] == 2
+    assert summary["final_validation_accuracy"] == 3 / 16
+    assert summary["validation_gain"] is None and summary["gain_gap"] is None
+    assert summary["validation_rebaseline_evaluations"] == 16
+    assert summary["cumulative_validation_evaluations"] == 64
+    assert summary["accepted_updates"] == 1
+    assert _history(config)[0]["candidate_hash"] == _history(config)[1]["candidate_hash"]
+    rows = reports.event_rows(run_dir)
+    last_step = next(row for row in rows if row["event_id"] == "step_0002")
+    assert last_step["previous_validation_accuracy"] == 2 / 16
+    assert last_step["candidate_validation_delta"] == rows[-1]["validation_delta"] == 1 / 16
+    assert not last_step["validation_cache_hit"]
+
+    partitions = _json(run_dir / "manifest.json")["validation_partitions"]
+    for record in world.completed_rollouts:
+        if record["split"] == "validation":
+            second_partition = "epoch_0002" in record["path"] or "step_0002" in record["path"]
+            assert record["ids"] == partitions[int(second_partition)]["ids"]
+        elif record["split"] == "test":
+            assert record["ids"] == [example.id for example in BUNDLE.test]
+
+    fixed = replace(config, validation_partition_schedule="fixed")
+    fixed_summary = _execute(fixed)
+    fixed_manifest = _json(_run_dir(fixed) / "manifest.json")
+    assert fixed_manifest["validation_partitions"] == partitions
+    assert fixed_summary["final_validation_partition"] == 1
+    assert fixed_summary["validation_rebaseline_evaluations"] == 0
+    assert runner.estimate(config)[0]["validation_incumbent_predictions_on_switch"] == 16
+
+
+def test_extend_reuses_validation_partitions_in_order_with_fresh_scores(world, tmp_path):
+    config = _config(tmp_path, epochs=2, validation_partitions=2, validation_partition_schedule="per_epoch",
+                     use_slow_update=False, use_meta_skill=False)
+    world.repeat_edit = True
+    world.empty_reflect_steps.add(4)
+
+    def score(record):
+        candidate = "FAST_STEP" in record["skill"]
+        if "step_0003" in record["path"] or "epoch_0003" in record["path"]:
+            return 6 if candidate else 5
+        return 7 if candidate else 8
+
+    world.validation_correct = score
+    initial = _execute(config)
+    assert initial["completed_epochs"] == 2 and initial["accepted_updates"] == 0
+    run_dir = _run_dir(config)
+    manifest_path = run_dir / "manifest.json"
+    manifest_contents = manifest_path.read_bytes()
+    config_contents = (run_dir / "config.json").read_bytes()
+    partitions = _json(manifest_path)["validation_partitions"]
+
+    world.fail_reflect_step = 3
+    with pytest.raises(InjectedInterruption, match="reflection"):
+        _execute(config, action="extend", additional_epochs=2, reuse_validation_partitions=True)
+    plan = _json(run_dir / "training_plan.json")
+    assert plan["target_epochs"] == 4 and plan["reuse_validation_partitions"] is True
+    assert plan["extensions"][-1]["reuse_validation_partitions"] is True
+    assert runner.estimate(config)[0]["validation_incumbent_predictions_on_switch"] == 96
+
+    summary = _execute(config, action="resume")
+    assert summary["completed_epochs"] == summary["target_epochs"] == 4
+    assert summary["reuse_validation_partitions"] and summary["accepted_updates"] == 1
+    assert summary["validation_rebaseline_evaluations"] == 96
+    assert [row["validation_partition"] for row in _history(config)] == [1, 2, 1, 2]
+    rows = reports.event_rows(run_dir)
+    step_three = next(row for row in rows if row["event_id"] == "step_0003")
+    assert step_three["previous_validation_accuracy"] == 5 / 32
+    assert step_three["candidate_validation_accuracy"] == 6 / 32
+    assert not step_three["validation_cache_hit"]
+    assert _history(config)[0]["candidate_hash"] == _history(config)[2]["candidate_hash"]
+    for epoch, partition_index in ((3, 0), (4, 1)):
+        incumbent = next(record for record in world.completed_rollouts
+                         if f"epoch_{epoch:04d}/incumbent" in record["path"])
+        assert incumbent["ids"] == partitions[partition_index]["ids"]
+    candidate = next(record for record in world.completed_rollouts if "step_0003/selection_eval" in record["path"])
+    assert candidate["ids"] == partitions[0]["ids"]
+    assert manifest_path.read_bytes() == manifest_contents
+    assert (run_dir / "config.json").read_bytes() == config_contents
+
+
+@pytest.mark.parametrize("slow_update_gate", [True, False])
+def test_partition_rotation_rebaselines_retained_skill_after_slow_update(world, tmp_path, slow_update_gate):
+    config = _config(tmp_path, epochs=3, validation_partitions=4, validation_partition_schedule="per_epoch",
+                     slow_update_gate=slow_update_gate, use_meta_skill=False)
+    world.empty_reflect_steps.add(3)
+    summary = _execute(config)
+
+    manifest = _json(_run_dir(config) / "manifest.json")
+    epoch_three = next(record for record in world.completed_rollouts if "epoch_0003/incumbent" in record["path"])
+    assert epoch_three["ids"] == manifest["validation_partitions"][2]["ids"]
+    assert ("SLOW_EPOCH_2" in epoch_three["skill"]) == slow_update_gate
+    assert "SLOW_EPOCH_2" in world.reflections[-1]["skill"]
+    slow_candidates = [record for record in world.completed_rollouts
+                       if "slow_update/epoch_02/selection_eval" in record["path"]]
+    assert [record["ids"] for record in slow_candidates] == (
+        [manifest["validation_partitions"][1]["ids"]] if slow_update_gate else []
+    )
+    step = next(row for row in reports.event_rows(_run_dir(config)) if row["event_id"] == "step_0003")
+    assert step["validation_accuracy"] == (4 if slow_update_gate else 2) / 16
+    assert summary["final_validation_accuracy"] == (5 if slow_update_gate else 2) / 16
+    assert summary["final_validation_partition"] == 3
 
 
 def test_eight_initial_plus_eight_plus_eight_and_schedule(world, tmp_path):

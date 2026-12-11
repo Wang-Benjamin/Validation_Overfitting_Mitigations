@@ -297,6 +297,48 @@ optimizer calls. Four epochs at 0.25 are roughly 14,000 training and 69,000
 validation answers plus about 3,000 `gpt-5.5` calls; use `estimate` first.
 A smaller `train_examples` reduces cost but departs from the upstream default.
 
+## Disjoint validation partitions
+
+SkillOpt can split the selected HARP or MATH validation pool into balanced,
+disjoint partitions, stratified by difficulty and subject. `--validation-fraction`
+selects the pool before partitioning. With the entire HARP pool and four
+partitions, each has 191 or 192 items.
+
+```bash
+# Rotating condition: a fresh partition at each epoch.
+validation-overfitting skillopt run --config configs/skillopt_vanilla.yaml \
+  --model qwen --dataset harp --seed 0 --epochs 4 --validation-fraction 1.0 \
+  --validation-partitions 4 --validation-partition-schedule per_epoch
+
+# Matched fixed condition: reuse the same first partition for all four epochs.
+validation-overfitting skillopt run --config configs/skillopt_vanilla.yaml \
+  --model qwen --dataset harp --seed 0 --epochs 4 --validation-fraction 1.0 \
+  --validation-partitions 4 --validation-partition-schedule fixed
+```
+
+The `per_epoch` schedule uses each partition in order. The first epoch shares
+its partition with the baseline. At each switch, SkillOpt re-scores the
+retained skill on the active partition before gating edits. Ungated slow
+guidance can still enter the training skill. The retained, validated skill is
+the gate reference and the skill measured on the test split.
+
+After the current target finishes, you can reuse the same partitions in the
+same order by extending with `--reuse-validation-partitions`. For example,
+after 10 epochs with 10 partitions, `extend --additional-epochs 10
+--reuse-validation-partitions` uses partition 1 again in epoch 11 and partition
+10 in epoch 20. The extension continues the saved skill, optimizer state, and
+epoch numbering. Each visit evaluates the incumbent and any gated candidates
+on the same partition, with a separate score cache for the visit. The reuse
+choice is saved in the training plan, so an interrupted extension can use
+`resume`. Use the same partition count and schedule with `resume`, `extend`,
+`estimate`, and `status`.
+
+The run directory includes `partitions_<count>_<schedule>`, and `manifest.json`
+records the ordered IDs and hashes. Step and epoch metrics identify the active
+partition and count incumbent re-evaluations. Validation deltas compare skills
+on the same partition, while the final test score evaluates the final retained
+skill. `estimate` lists the extra incumbent answers for the planned switches.
+
 ## LiveMathematicianBench with Qwen3.5-4B
 
 [`configs/skillopt_livemath.yaml`](configs/skillopt_livemath.yaml) measures
@@ -482,6 +524,14 @@ An endpoint that rejects this option stops with an explicit compatibility error;
 there is no silent unconstrained fallback. Client-side validation and the
 four-response default limit remain in force, including for truncated output or
 an endpoint that does not honor the constraint.
+
+If a local Qwen analyst hits its output limit, the corrective request asks for
+concise JSON, omits the previous response's text excerpt, and uses vLLM's
+repetition penalty of 1.15. The completion cap remains the same and the
+result must pass the existing JSON and edit checks. Normal requests keep
+their original sampling settings. Matching runs saved before this change can
+use `skillopt resume` with their existing configuration and caches. The
+run records its adoption in `optimizer_analyst_length_retry.json`.
 
 JSON syntax failures still include the decoder's precise
 message, character offset, line/column, and an escaped excerpt around the failure

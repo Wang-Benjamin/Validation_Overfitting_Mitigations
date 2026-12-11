@@ -146,6 +146,8 @@ class SkillOptConfig:
     optimizer_temperature: float | None = None
     solver_max_tokens: int | None = None
     optimizer_max_tokens: int | None = None
+    validation_partitions: int = 1
+    validation_partition_schedule: str = "fixed"
 
     def __post_init__(self) -> None:
         converted_models = tuple(
@@ -195,6 +197,11 @@ class SkillOptConfig:
             _integer("seed", seed, minimum=0)
         if not self.validation_fractions or len(set(self.validation_fractions)) != len(self.validation_fractions):
             raise ValueError("validation_fractions must be nonempty and unique")
+        _integer("validation_partitions", self.validation_partitions)
+        if self.validation_partition_schedule not in ("fixed", "per_epoch"):
+            raise ValueError("validation_partition_schedule must be fixed or per_epoch")
+        if self.validation_partition_schedule == "per_epoch" and self.validation_partitions == 1:
+            raise ValueError("per_epoch validation requires at least two validation partitions")
         for fraction in self.validation_fractions:
             _number("validation_fraction", fraction, minimum=0, maximum=1)
             if fraction == 0:

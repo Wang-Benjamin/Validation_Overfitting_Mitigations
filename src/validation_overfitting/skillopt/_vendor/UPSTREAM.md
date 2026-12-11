@@ -25,6 +25,10 @@ imported from that exact installed upstream revision.
 - Redact generic and role-specific API credentials from saved configuration.
 - Fit slow/meta comparison evidence through the HARP adapter's bounded view,
   preserving all sampled questions, paired outcomes, skills, and final answers.
+- Support a fixed or fresh validation partition per epoch, with pre-gate
+  incumbent re-evaluation at switches and partition-scoped score caches.
+- Cycle through the same partitions during an opted-in extension, with
+  separate score caches for later visits to a partition.
 
 The adapter continues to use upstream analyst functions and patch schemas.
 It adds token-aware evidence packing, deterministic patch ordering, and

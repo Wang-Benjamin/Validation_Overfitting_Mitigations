@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 import csv
 import io
+from itertools import groupby
 import json
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -16,7 +17,9 @@ from typing import Any, Mapping, Sequence
 from ..evaluation.metrics import false_acceptance_rate, mean_std, validation_test_gain_gap
 from ..utils.hashing import _file_slug
 from ..utils.io import _atomic_write, _json_bytes, _load_jsonl
-from .recovery import LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, RECOVERY_RECORD, protocol_metadata
+from .recovery import (
+    ANALYST_LENGTH_RETRY_RECORD, LEGACY_RECOVERY_RECORD, PREVIOUS_RECOVERY_RECORD, RECOVERY_RECORD, protocol_metadata,
+)
 
 
 EVENT_COLUMNS = [
@@ -29,6 +32,7 @@ EVENT_COLUMNS = [
     "candidate_repeated", "validation_cache_hit", "generated_edit_count", "selected_edit_count",
     "candidate_test_accuracy", "candidate_test_delta",
 ]
+PARTITION_COLUMNS = ["validation_partition", "validation_size", "validation_rebaseline_evaluations"]
 SUMMARY_METRICS = (
     "baseline_validation_accuracy", "baseline_test_accuracy", "final_validation_accuracy",
     "final_test_accuracy", "validation_gain", "test_gain", "gain_gap", "accepted_updates",
@@ -79,12 +83,16 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             # Same comparison the gate made on validation, measured on test.
             row["candidate_test_delta"] = row["candidate_test_accuracy"] - row["previous_test_accuracy"]
         if baseline:
-            for name in ("validation", "test"):
+            # Absolute validation scores from different partitions have
+            # distinct item populations. Only within-partition gains compare.
+            same_partition = row.get("validation_partition") == baseline.get("validation_partition")
+            for name in (("validation", "test") if same_partition else ("test",)):
                 current, initial = row.get(f"{name}_accuracy"), baseline.get(f"{name}_accuracy")
                 row[f"{name}_gain"] = current - initial if current is not None and initial is not None else None
             values = [row.get("validation_accuracy"), row.get("test_accuracy"),
                       baseline.get("validation_accuracy"), baseline.get("test_accuracy")]
-            row["gain_gap"] = validation_test_gain_gap(*values) if all(value is not None for value in values) else None
+            row["gain_gap"] = (validation_test_gain_gap(*values)
+                               if same_partition and all(value is not None for value in values) else None)
         rows.append(row)
     return rows
 
@@ -180,11 +188,16 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
     measured = [row for row in rows if (not epoch_end or row.get("record_type") in {"baseline", "epoch"})
                 and row.get("test_accuracy") is not None]
     outcomes = proposal_outcomes(rows)
+    metadata = protocol_metadata(config, _json(run_dir / RECOVERY_RECORD) or None,
+                                 _json(run_dir / LEGACY_RECOVERY_RECORD) or None,
+                                 _json(run_dir / PREVIOUS_RECOVERY_RECORD) or None,
+                                 _json(run_dir / ANALYST_LENGTH_RETRY_RECORD) or None)
+    if plan.get("reuse_validation_partitions"):
+        metadata["protocol"] += "+validation_partition_reuse"
+        metadata["reuse_validation_partitions"] = True
     return {
         "engine": "skillopt", "dataset": config.get("dataset", manifest.get("dataset", "harp")),
-        **protocol_metadata(config, _json(run_dir / RECOVERY_RECORD) or None,
-                            _json(run_dir / LEGACY_RECOVERY_RECORD) or None,
-                            _json(run_dir / PREVIOUS_RECOVERY_RECORD) or None),
+        **metadata,
         "model": config.get("model"), "seed": config.get("seed"),
         "validation_fraction": config.get("validation_fraction"),
         "validation_size": baseline.get("validation_size", manifest.get("validation_size")),
@@ -211,6 +224,11 @@ def run_summary(run_dir: str | Path) -> dict[str, Any]:
         "proposal_outcomes": outcomes,
         "acceptance_rate": outcomes["all"]["acceptance_rate"],
         "candidate_selection": candidate_selection(rows),
+        **({"validation_partition_schedule": manifest["validation_partition_schedule"],
+            "validation_partition_sizes": [item["size"] for item in manifest["validation_partitions"]],
+            "final_validation_partition": final.get("validation_partition"),
+            "validation_rebaseline_evaluations": sum(row.get("validation_rebaseline_evaluations", 0) for row in updates)}
+           if "validation_partitions" in manifest else {}),
     }
 
 
@@ -220,9 +238,12 @@ def write_metrics(run_dir: str | Path) -> list[Path]:
     run_dir = Path(run_dir)
     rows = event_rows(run_dir)
     destination = run_dir / "metrics"
+    columns = EVENT_COLUMNS
+    if any("validation_partition" in row for row in rows):
+        columns = EVENT_COLUMNS + PARTITION_COLUMNS
     return [
-        _atomic_write(destination / "steps.csv", _csv([row for row in rows if row.get("record_type") == "update"], EVENT_COLUMNS)),
-        _atomic_write(destination / "epochs.csv", _csv([row for row in rows if row.get("record_type") in {"baseline", "epoch"}], EVENT_COLUMNS)),
+        _atomic_write(destination / "steps.csv", _csv([row for row in rows if row.get("record_type") == "update"], columns)),
+        _atomic_write(destination / "epochs.csv", _csv([row for row in rows if row.get("record_type") in {"baseline", "epoch"}], columns)),
         _atomic_write(destination / "run_summary.json", _json_bytes(run_summary(run_dir))),
     ]
 
@@ -273,6 +294,12 @@ def plot_run(run_dir: str | Path) -> list[Path]:
                 points = [row for row in rows if row.get("record_type") in {"baseline", "epoch"}]
             # NaNs preserve gaps while a measurement is pending.
             if any(row.get(key) is not None for row in points):
+                if key == "validation_accuracy" and summary.get("validation_partition_schedule") == "per_epoch":
+                    for index, (_, visit) in enumerate(groupby(points, key=lambda row: row["validation_partition"])):
+                        part = list(visit)
+                        ax.plot([row[xkey] for row in part], [row[key] for row in part], marker="o", color=color,
+                                label="Retained validation (within partition)" if index == 0 else None)
+                    continue
                 ax.plot([row.get(xkey, 0) for row in points],
                         [row.get(key) if row.get(key) is not None else float("nan") for row in points],
                         marker="o", label=title, color=color)

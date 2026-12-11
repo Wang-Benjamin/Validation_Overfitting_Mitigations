@@ -45,12 +45,15 @@ def _item(example: Example, split: str) -> dict:
 class HarpDataLoader(BaseDataLoader):
     """Reuse this project's split membership and deterministic epoch sampler."""
 
-    def __init__(self, bundle: DatasetBundle, validation_examples: Sequence[Example], config: dict) -> None:
+    def __init__(self, bundle: DatasetBundle, validation_examples: Sequence[Example], config: dict, *,
+                 validation_partitions: Sequence[Sequence[Example]] = ()) -> None:
         self.bundle = bundle
         self.validation_examples = tuple(validation_examples)
         self.config = dict(config)
         self.train_items = [_item(ex, "train") for ex in bundle.train]
         self.val_items = [_item(ex, "validation") for ex in validation_examples]
+        self.partition_items = tuple([_item(ex, "validation") for ex in partition]
+                                     for partition in validation_partitions)
         self.test_items = [_item(ex, "test") for ex in bundle.test]
 
     def get_train_size(self) -> int:
@@ -84,9 +87,12 @@ class HarpDataLoader(BaseDataLoader):
         return BatchSpec(phase="train", split="train", seed=seed,
                          batch_size=len(items), payload=items, metadata={"purpose": "slow_update"})
 
-    def build_eval_batch(self, env_num: int, split: str, seed: int, **kwargs) -> BatchSpec:
+    def build_eval_batch(self, env_num: int, split: str, seed: int, *,
+                         validation_partition: int | None = None, **kwargs) -> BatchSpec:
         if split in {"valid_seen", "validation", "val", "selection"}:
             items, canonical = self.val_items, "validation"
+            if validation_partition is not None:
+                items = self.partition_items[validation_partition - 1]
         elif split in {"valid_unseen", "test"}:
             items, canonical = self.test_items, "test"
         else:
@@ -109,10 +115,11 @@ class HarpEnvironment(list):
 
 class HarpAdapter(EnvAdapter):
     def __init__(self, bundle: DatasetBundle, validation_examples: Sequence[Example],
-                 config: dict, backend: Any = None) -> None:
+                 config: dict, backend: Any = None, *, validation_partitions: Sequence[Sequence[Example]] = ()) -> None:
         self.config = dict(config)
         self.backend = backend
-        self.dataloader = HarpDataLoader(bundle, validation_examples, config)
+        self.dataloader = HarpDataLoader(bundle, validation_examples, config,
+                                         validation_partitions=validation_partitions)
         self._examples = {safe_id(ex.id): ex for split in (bundle.train, bundle.validation, bundle.test) for ex in split}
         self.workers = int(config.get("workers", 4))
         self.analyst_workers = int(config.get("analyst_workers", self.workers))

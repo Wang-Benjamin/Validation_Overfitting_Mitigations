@@ -190,11 +190,11 @@ Each training run scores the empty skill on its selected validation subset and t
 |---|---|
 | Code, `configs/` (including `configs/templates/`), `scripts/` | `logs/` (`vllm.log`, `run_*.log`): they grow and change on every run |
 | | `*.tgz` backups: binary files, and git keeps every version forever |
-| | Run folders under `results/` (ignored except `summary/` and `dataset_info.json`): ~10–20 MB more per epoch |
+| | Experiment outputs under `results/` and `results_v*/`: ~10–20 MB more per epoch |
 
 `.gitignore` excludes `logs/` and new `*.tgz` backups. The archived MATH pilot in `runs_train1000/` is still committed; agree with the team before removing it from git (`git rm -r --cached runs_train1000`; the files stay on disk). The backup `runs_backup_20261009_0410.tgz` is no longer tracked but stays on disk.
 
-To keep more results in git, commit only the summaries (`metrics/`, `config.json`, `manifest.json`, `plots/`), ideally on a separate branch or in a separate repo.
+Keep result summaries (`metrics/`, `config.json`, `manifest.json`, `plots/`) in the experiment backup.
 
 **While an experiment is running, do not switch branches on the server (`git checkout`) and do not use `git add .`.** Switching branches replaces code files that are in use; `git add .` stages every log and result.
 
