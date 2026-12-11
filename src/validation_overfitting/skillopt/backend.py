@@ -173,6 +173,11 @@ class CachedBackend:
                     "base_url": self.config["api_base"], "request": request}
         key = hashlib.sha256(_json_bytes(identity)).hexdigest()
         path = self.run_dir / "calls" / key[:2] / f"{key}.json"
+        baseline_source = getattr(self, "baseline_source", None)
+        is_baseline = role == "target" and identity["operation"].startswith((
+            "baseline/validation/rollout/selection_eval_baseline/",
+            "measurement/baseline/rollout/baseline/",
+        ))
         with self._lock:
             request_lock = self._request_locks.setdefault(key, threading.Lock())
         with request_lock:
@@ -202,6 +207,11 @@ class CachedBackend:
                 return diagnostic
 
             record = None
+            if baseline_source is not None and is_baseline and not path.exists():
+                cached = baseline_source / "calls" / key[:2] / path.name
+                if not cached.is_file():
+                    raise ValueError(f"Baseline source is missing the matching cached response: {cached}")
+                _atomic_write(path, cached.read_bytes())
             if path.exists():
                 record = json.loads(path.read_text(encoding="utf-8"))
                 self.token_counter.source = record.get("tokenizer_source", self.token_counter.source)

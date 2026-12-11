@@ -51,7 +51,9 @@ def _csv(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> bytes:
 def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
     """Read chronological records and derive gains and measured cumulative FAR."""
 
-    epoch_end = _json(Path(run_dir) / "config.json").get("test_evaluation_schedule") == "epoch_end"
+    config = _json(Path(run_dir) / "config.json")
+    epoch_end = config.get("test_evaluation_schedule") == "epoch_end"
+    rotating = config.get("training", {}).get("rotate_validation", False)
     events = _load_jsonl(Path(run_dir) / "metrics" / "events.jsonl")
     baseline = next((event for event in events if event.get("record_type") == "baseline"), None)
     seen: set[str] = set()
@@ -81,6 +83,8 @@ def event_rows(run_dir: str | Path) -> list[dict[str, Any]]:
             values = [row.get("validation_accuracy"), row.get("test_accuracy"),
                       baseline.get("validation_accuracy"), baseline.get("test_accuracy")]
             row["gain_gap"] = validation_test_gain_gap(*values) if all(value is not None for value in values) else None
+            if rotating and row.get("epoch", 0) > 1:
+                row["validation_gain"] = row["gain_gap"] = None
         rows.append(row)
     return rows
 

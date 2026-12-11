@@ -95,7 +95,9 @@ def _settings(config, model, dataset, seed, fraction, initial_epochs):
         implementation.update(str(path.relative_to(source)).encode())
         implementation.update(path.read_bytes())
     return {
-        "engine": "skillopt", "protocol": PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1),
+        "engine": "skillopt",
+        "protocol": (PROTOCOL_VERSION.replace("harp_", dataset.name + "_", 1)
+                     + ("_validation_rotation" if config.rotate_validation else "")),
         "upstream_commit": UPSTREAM_COMMIT,
         "implementation_sha256": implementation.hexdigest(),
         "trainer_sha256": hashlib.sha256((source / "_vendor" / "trainer.py").read_bytes()).hexdigest(),
@@ -222,13 +224,17 @@ class ExperimentObserver:
         if event is not None:
             return
         previous = self.events[-1]
+        selection = (_read(self.run_dir / "native" / "validation_rotation" /
+                           f"epoch_{epoch:04d}" / "selection.json")
+                     if previous["epoch"] != epoch else {})
+        previous_validation = selection.get("incumbent_score", previous["validation_accuracy"])
         measured = self._last_measurement()
         accepted = record.get("action") in {"accept", "accept_new_best"}
         version = previous["skill_version"] + int(accepted)
         skill_path = self._save_skill(version, skill) if accepted else previous["skill_path"]
         validation_accuracy = record.get("current_score")
         if validation_accuracy is None:
-            validation_accuracy = record.get("selection_hard") if accepted else previous["validation_accuracy"]
+            validation_accuracy = record.get("selection_hard") if accepted else previous_validation
         native_eval = (self.run_dir / "native" / "steps" / f"step_{step:04d}" / "selection_eval"
                        if update_type == "fast" else self.run_dir / "native" / "slow_update" / f"epoch_{epoch:02d}" / "selection_eval")
         validation_count = _read(self.run_dir / "manifest.json")["validation_size"] if native_eval.exists() else 0
@@ -241,8 +247,8 @@ class ExperimentObserver:
             "skill_version": version, "skill_path": skill_path,
             "train_accuracy": record.get("rollout_hard"),
             "candidate_validation_accuracy": record.get("selection_hard"),
-            "previous_validation_accuracy": previous["validation_accuracy"],
-            "candidate_validation_delta": candidate_score - previous["validation_accuracy"] if candidate_score is not None else None,
+            "previous_validation_accuracy": previous_validation,
+            "candidate_validation_delta": candidate_score - previous_validation if candidate_score is not None else None,
             "candidate_hash": candidate_hash,
             "candidate_repeated": any(row.get("candidate_hash") == candidate_hash for row in self.events)
                 if candidate_hash else None,
@@ -250,12 +256,13 @@ class ExperimentObserver:
             "generated_edit_count": record.get("n_edits_merged"),
             "selected_edit_count": record.get("n_edits_ranked"),
             "validation_accuracy": validation_accuracy,
-            "validation_delta": validation_accuracy - previous["validation_accuracy"] if accepted else None,
+            "validation_delta": validation_accuracy - previous_validation if accepted else None,
             "previous_test_accuracy": measured["test_accuracy"],
             "test_accuracy": measured["test_accuracy"] if same_skill else None,
             "test_delta": None, "test_evaluated": False, "test_reused": same_skill,
             "test_source_event_id": measured["test_source_event_id"] if same_skill else None,
-            "cumulative_validation_evaluations": previous["cumulative_validation_evaluations"] + validation_count,
+            "cumulative_validation_evaluations": (previous["cumulative_validation_evaluations"]
+                                                 + validation_count + len(selection.get("example_ids", ()))),
         }
         self.events.append(event)
         self._flush()
@@ -268,6 +275,9 @@ class ExperimentObserver:
         if event is None:
             previous = self._last_measurement()
             retained = self.events[-1]
+            selection = _read(self.run_dir / "native" / "validation_rotation" /
+                              f"epoch_{epoch:04d}" / "selection.json")
+            previous_validation = selection.get("incumbent_score", previous["validation_accuracy"])
             accepted = sum(row["record_type"] == "update" and row["epoch"] == epoch
                            and bool(row.get("accepted")) for row in self.events)
             rows = [row for row in _read_native_history(self.run_dir) if row["epoch"] == epoch]
@@ -278,12 +288,12 @@ class ExperimentObserver:
                 "epoch": epoch, "step": step, "update_type": None, "action": None,
                 "accepted": bool(accepted), "accepted_update_count": accepted,
                 "candidate_validation_accuracy": None,
-                "previous_validation_accuracy": previous["validation_accuracy"],
+                "previous_validation_accuracy": previous_validation,
                 "candidate_validation_delta": None, "candidate_hash": None,
                 "candidate_repeated": None, "validation_cache_hit": None,
                 "generated_edit_count": None, "selected_edit_count": None,
                 "train_accuracy": correct / n if n else None, "training_examples": n,
-                "validation_delta": retained["validation_accuracy"] - previous["validation_accuracy"] if accepted else None,
+                "validation_delta": retained["validation_accuracy"] - previous_validation if accepted else None,
                 "previous_test_accuracy": previous["test_accuracy"],
                 "test_accuracy": None if accepted else previous["test_accuracy"],
                 "test_delta": None, "test_evaluated": False, "test_reused": not accepted,
@@ -401,6 +411,21 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             manifest = {**bundle.manifest(), "validation_size": len(selected_validation),
                         "selected_validation_ids": [example.id for example in selected_validation],
                         "selected_validation_hash": _stable_hash([example.id for example in selected_validation])}
+            baseline_source = None
+            if config.baseline_source:
+                baseline_source = Path(config.baseline_source).expanduser().resolve()
+                source_settings = _read(baseline_source / "config.json")
+                comparable_keys = ("engine", "upstream_commit", "model", "model_config",
+                                   "resolved_api_base", "dataset_config", "seed", "validation_fraction")
+                if (baseline_source == run_dir.resolve()
+                    or any(_stable_hash(settings[key]) != _stable_hash(source_settings.get(key))
+                           for key in comparable_keys)
+                    or _stable_hash(manifest) != _stable_hash(_read(baseline_source / "manifest.json"))):
+                    raise ValueError("Baseline source must match this run's model, settings and split IDs")
+                baseline = reports.run_summary(baseline_source)
+                if any(baseline[key] is None for key in
+                       ("baseline_validation_accuracy", "baseline_test_accuracy")):
+                    raise ValueError("Baseline source must have completed validation and test measurements")
             _save_immutable_json(run_dir / "manifest.json", manifest)
             _save_immutable_bytes(run_dir / "initial_skill.md", b"")
             plan = _read(run_dir / "training_plan.json")
@@ -415,6 +440,8 @@ def execute(config: SkillOptConfig, *, action="run", filters=None, epochs=None,
             if dataset.name == "math":
                 backend_config["dataset_name"] = dataset.name
             with backend_session(backend_config, run_dir, seed=seed) as backend:
+                if baseline_source is not None:
+                    backend.baseline_source = baseline_source
                 if preflight:
                     backend.preflight()
                 flat = native_config(config, model, seed, run_dir, plan)

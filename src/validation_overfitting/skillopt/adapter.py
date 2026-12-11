@@ -53,6 +53,15 @@ class HarpDataLoader(BaseDataLoader):
         self.val_items = [_item(ex, "validation") for ex in validation_examples]
         self.test_items = [_item(ex, "test") for ex in bundle.test]
 
+    def set_validation_epoch(self, epoch: int, seed: int) -> tuple[str, ...]:
+        """Select a reproducible subset of the original size for this epoch."""
+        examples = self.validation_examples
+        if epoch > 1:
+            pool = sorted(self.bundle.validation, key=lambda example: example.id)
+            examples = Random(f"validation-rotation:{seed}:{epoch}").sample(pool, len(examples))
+        self.val_items = [_item(example, "validation") for example in examples]
+        return tuple(example.id for example in examples)
+
     def get_train_size(self) -> int:
         return min(int(self.config.get("train_examples", 200)), len(self.bundle.train))
 

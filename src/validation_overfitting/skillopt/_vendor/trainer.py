@@ -1102,7 +1102,8 @@ class ReflACTTrainer:
 
         # ── Selection cache ──────────────────────────────────────────────
         sel_cache: dict[str, tuple[float, float]] = dict((runtime_state or {}).get("selection_cache", {}))
-        for rec in history:
+        rotate_validation = cfg.get("rotate_validation", False)
+        for rec in (() if rotate_validation else history):
             sh = rec.get("candidate_hash", "")
             if sh and rec.get("selection_hard") is not None:
                 sel_cache[sh] = (rec["selection_hard"], rec["selection_soft"])
@@ -1178,6 +1179,8 @@ class ReflACTTrainer:
             sel_cache[sh] = (baseline_hard, baseline_soft)
             current_origin = "initial_skill"
             best_origin = "initial_skill"
+            if rotate_validation:
+                progress["initial_validation_score"] = current_score
             _persist_runtime_state(0)
             print(
                 f"  [baseline result] selection hard={baseline_hard:.4f} "
@@ -1185,7 +1188,8 @@ class ReflACTTrainer:
                 f"gate[{gate_metric}]={current_score:.4f}"
             )
 
-        notify("baseline", skill=skill_init, validation_accuracy=current_score)
+        baseline_score = progress.setdefault("initial_validation_score", current_score) if rotate_validation else current_score
+        notify("baseline", skill=skill_init, validation_accuracy=baseline_score)
 
         # ── Training loop ────────────────────────────────────────────────
         t_loop_start = time.time()
@@ -1201,6 +1205,28 @@ class ReflACTTrainer:
             if int(progress.get("epoch", 0)) != epoch:
                 progress.update(epoch=epoch, phase="steps")
                 progress.pop("epoch_fast_skill", None)
+            if rotate_validation:
+                selection_ids = dataloader.set_validation_epoch(epoch, seed)
+                if epoch > 1 and progress.get("selection_epoch") != epoch:
+                    print(f"  [validation rotation] epoch={epoch}, rescoring the current skill on {len(selection_ids)} questions", flush=True)
+                    notify("stage", name=f"epoch_{epoch:04d}/rotation")
+                    sel_env, _ = _build_eval_env(split="valid_seen", env_num=cfg["sel_env_num"], seed=seed)
+                    selection_dir = os.path.join(out_root, "validation_rotation", f"epoch_{epoch:04d}")
+                    predictions = adapter.rollout(sel_env, current_skill, selection_dir)
+                    incumbent_hard, incumbent_soft = compute_score(predictions)
+                    current_score = select_gate_score(
+                        incumbent_hard, incumbent_soft, gate_metric, gate_mixed_weight,
+                        skill_content=current_skill, use_semantic_density=use_semantic_density,
+                        semantic_density_weight=semantic_density_weight, leading_words=leading_words,
+                    )
+                    best_skill, best_score, best_origin = current_skill, current_score, current_origin
+                    sel_cache.clear()
+                    sel_cache[skill_hash(current_skill)] = (incumbent_hard, incumbent_soft)
+                    atomic_json(os.path.join(selection_dir, "selection.json"), {
+                        "example_ids": selection_ids, "incumbent_score": current_score,
+                    })
+                    progress["selection_epoch"] = epoch
+                    _persist_runtime_state(global_step)
             if dataloader is not None:
                 epoch_batches = dataloader.plan_train_epoch(
                     epoch=epoch,
@@ -2534,9 +2560,8 @@ class ReflACTTrainer:
         summary = {
             "version": "skillopt-0.1.0",
             "config": _redact_cfg(cfg),
-            "baseline_selection_hard": sel_cache.get(
-                skill_hash(skill_init), (None, None),
-            )[0],
+            "baseline_selection_hard": (baseline_score if rotate_validation else
+                                        sel_cache.get(skill_hash(skill_init), (None, None))[0]),
             "best_selection_hard": best_score,
             "final_selection_hard": final_selection_hard,
             "final_selection_soft": final_selection_soft,

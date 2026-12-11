@@ -82,6 +82,8 @@ class SkillOptConfig:
     use_slow_update: bool = True
     use_meta_skill: bool = True
     output_dir: str = "results_v7"
+    rotate_validation: bool = False
+    baseline_source: str | None = None
     # Optional global overrides; otherwise retain each model's own settings.
     solver_temperature: float | None = None
     optimizer_temperature: float | None = None
@@ -137,6 +139,12 @@ class SkillOptConfig:
                 raise ValueError("validation_fractions must be in (0, 1]")
         if not isinstance(self.output_dir, str) or not self.output_dir.strip():
             raise ValueError("output_dir must be a nonempty path string")
+        if not isinstance(self.rotate_validation, bool):
+            raise ValueError("rotate_validation must be a boolean")
+        if self.baseline_source is not None and (
+            not isinstance(self.baseline_source, str) or not self.baseline_source.strip()
+        ):
+            raise ValueError("baseline_source must be a nonempty path string")
         for name in ("solver_max_tokens", "optimizer_max_tokens"):
             if getattr(self, name) is not None:
                 _integer(name, getattr(self, name))
